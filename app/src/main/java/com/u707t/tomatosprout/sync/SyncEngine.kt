@@ -37,8 +37,10 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -120,12 +122,20 @@ class SyncEngine @Inject constructor(
         return WebDavConfig(s.webDavServer, s.webDavUsername, password, s.webDavPath)
     }
 
-    suspend fun testConnection(): Result<Unit> {
-        val config = config() ?: return Result.failure(IllegalStateException("请先填写服务器地址"))
-        return client.testConnection(config)
+    suspend fun testConnection(): Result<Unit> = withContext(Dispatchers.IO) {
+        // 手动同步入口由 ViewModel 在 viewModelScope（Main.immediate）里调用，
+        // 这里必须自己切到 IO：否则第一次真网络 I/O 会跑在主线程，
+        // 平台会抛 NetworkOnMainThreadException，被上层吞成「同步失败」，
+        // 而工作线程里的 SyncRetryWorker 又成功 —— 用户看到「失败」但数据其实动了。
+        val config = config() ?: return@withContext Result.failure(
+            IllegalStateException("请先填写服务器地址")
+        )
+        client.testConnection(config)
     }
 
-    suspend fun sync(): SyncResult = syncMutex.withLock { syncLocked() }
+    suspend fun sync(): SyncResult = withContext(Dispatchers.IO) {
+        syncMutex.withLock { syncLocked() }
+    }
 
     private suspend fun syncLocked(): SyncResult {
         val local = settings.current()

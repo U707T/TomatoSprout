@@ -11,15 +11,21 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-/** 开机 / 应用更新后重排提醒；不使用任何后台常驻服务。 */
+/** 开机 / 应用更新 / 时区时间变化后重排提醒；不使用任何后台常驻服务。 */
 @AndroidEntryPoint
 class BootReceiver : BroadcastReceiver() {
     @Inject lateinit var scheduler: ReminderScheduler
     @Inject lateinit var channels: NotificationChannels
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
-            intent.action != Intent.ACTION_MY_PACKAGE_REPLACED
+        val action = intent.action
+        // 时区/系统时间/日期变了也要重排：提醒按「本地墙钟」计算，
+        // 只监听 BOOT_COMPLETED 的话，跨时区或手动改时间后仍按旧绝对时刻响。
+        if (action != Intent.ACTION_BOOT_COMPLETED &&
+            action != Intent.ACTION_MY_PACKAGE_REPLACED &&
+            action != Intent.ACTION_TIMEZONE_CHANGED &&
+            action != Intent.ACTION_TIME_CHANGED &&
+            action != Intent.ACTION_DATE_CHANGED
         ) return
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {

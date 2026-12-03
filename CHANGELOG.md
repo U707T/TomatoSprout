@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.15.3 — 同步真的能跑通 + 计时/提醒不再被边界吞掉
+
+- **手动「立即同步 / 测试连接」移出主线程**：两个入口都由 `viewModelScope`（`Main.immediate`）调用，而 `SyncEngine` 里没有任何 `withContext(IO)`，第一次真网络 I/O 直接跑在 UI 线程 → 平台抛 `NetworkOnMainThreadException`，被吞成「同步失败」，随后 `SyncRetryWorker` 在后台把数据补同步成功 —— 表现是「每次都报同步失败、数据却动了」，测试连接更是永远不可能成功。现在 `sync()`/`testConnection()` 入口统一切到 `Dispatchers.IO`（`syncMutex` 持有范围不变）。
+- **「+5 分钟」不再吞掉刚归零的一次完成**：倒计时刚归零的前台窗口（最坏 500ms）里点 +5，`TimerEngine.extend` 对已 FINISHED 的状态原样返回，旧实现仍继续保存/刷通知却不结算 → 这次完成不写 `FocusSession`、不打卡、不加番茄数。现在先按 tick 结算再返回。
+- **时区/系统时间变化后重排提醒**：`BootReceiver` 之前只监听开机与应用更新，跨时区或手动改时间后提醒仍按旧绝对时刻响。现在同时监听 `TIMEZONE_CHANGED`/`TIME_SET`/`DATE_CHANGED`。
+
 ## v1.15.2 — 启动图标：纸雕标记收进 41%
 
 - **比例**：`design/icon/build_icon_from_art.py` 现在把「番茄芽 + 卡片 + 投影」整块标记缩到

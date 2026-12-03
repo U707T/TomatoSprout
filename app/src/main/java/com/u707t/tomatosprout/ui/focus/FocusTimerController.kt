@@ -200,7 +200,18 @@ class FocusTimerController(
     fun extend(seconds: Int = 300): Boolean {
         val state = _timer.value ?: return false
         val nowMono = SystemClock.elapsedRealtime()
-        val extended = TimerEngine.extend(TimerEngine.tick(state, nowMono), seconds)
+        val ticked = TimerEngine.tick(state, nowMono)
+        if (ticked.phase == TimerPhase.FINISHED) {
+            // 倒计时刚归零的窗口（前台最坏 500ms）：tick 已把 phase 推到 FINISHED，
+            // 此时 extend 不再改计划时长。旧实现仍继续「保存 + 刷通知」却不结算，
+            // 这次完成会彻底消失（不写 FocusSession、不打卡、不加番茄数）。
+            _timer.value = ticked
+            _now.value = nowMono
+            active.value = false
+            onCountdownFinished()
+            return false
+        }
+        val extended = TimerEngine.extend(ticked, seconds)
         if (extended == state) return false
         _timer.value = extended
         _now.value = nowMono
