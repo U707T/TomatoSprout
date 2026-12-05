@@ -52,6 +52,8 @@ class FocusTimerController(
     private val active = MutableStateFlow(false)
     private var lastNotifiedSecond = -1L
     private var ticker: Job? = null
+    /** 本地最近一次写快照后的 revision；与 [FocusTimerStore.revision] 不同 = 广播侧改过。 */
+    private var lastPersistedRevision = FocusTimerStore.revision(context)
 
     data class Stopped(
         val state: TimerState,
@@ -102,11 +104,46 @@ class FocusTimerController(
     }
 
     /** 进程恢复：只接管状态，等 VM 设置好选中任务后再调用 [resumeRunning]。 */
-    fun adopt(state: TimerState) {
+    fun adopt(state: TimerState, persist: Boolean = true) {
         _timer.value = state
         _now.value = SystemClock.elapsedRealtime()
         lastNotifiedSecond = -1
         active.value = true
+        // 重启恢复出来的快照要尽快刷新开机代数与落盘时刻
+        if (persist) {
+            persist(state)
+        } else {
+            lastPersistedRevision = FocusTimerStore.revision(context)
+        }
+    }
+
+    /**
+     * 广播侧（[com.u707t.tomatosprout.notify.FocusCommandProcessor]）改过快照时返回新快照。
+     *
+     * 通知按钮在进程被杀后也能真正生效，代价是权威状态变成了 SharedPreferences：
+     * 专注页发现 revision 变了就以快照为准，而不是各改各的。
+     */
+    fun takeExternalChange(): FocusTimerStore.Stored? {
+        val revision = FocusTimerStore.revision(context)
+        if (revision == lastPersistedRevision) return null
+        lastPersistedRevision = revision
+        return FocusTimerStore.load(context)
+    }
+
+    /** 采用广播侧应用后的状态（暂停 / 继续 / 延长）：刷新通知与兜底闹钟。 */
+    fun adoptExternal(state: TimerState) {
+        _timer.value = state
+        _now.value = SystemClock.elapsedRealtime()
+        lastNotifiedSecond = -1
+        active.value = state.isActive
+        persist(state)
+        if (state.isActive) {
+            updateLive(state, _now.value)
+            if (state.phase == TimerPhase.RUNNING) scheduleFallback(state, _now.value) else fallback.cancel()
+        } else {
+            fallback.cancel()
+            live.cancel()
+        }
     }
 
     /** 恢复后继续跑：刷新一次（可能立即结算）并重排兜底通知。 */
@@ -123,7 +160,7 @@ class FocusTimerController(
         _now.value = SystemClock.elapsedRealtime()
         lastNotifiedSecond = -1
         active.value = true
-        FocusTimerStore.save(context, state, taskId())
+        persist(state)
         updateLive(state, _now.value)
         scheduleFallback(state, _now.value)
     }
@@ -147,7 +184,7 @@ class FocusTimerController(
         if (result !is PauseResult.Ok) return result
         _timer.value = result.state
         _now.value = SystemClock.elapsedRealtime()
-        FocusTimerStore.save(context, result.state, taskId())
+        persist(result.state)
         updateLive(result.state, _now.value)
         if (result.state.phase == TimerPhase.RUNNING) {
             active.value = true
@@ -174,7 +211,7 @@ class FocusTimerController(
         _now.value = current
         // 弹窗期间仍需消费通知命令，保留 ticker 的低频轮询
         active.value = true
-        FocusTimerStore.save(context, frozen, taskId())
+        persist(frozen)
         fallback.cancel()
         updateLive(frozen, current)
     }
@@ -188,7 +225,7 @@ class FocusTimerController(
         _timer.value = resumed
         _now.value = current
         active.value = true
-        FocusTimerStore.save(context, resumed, taskId())
+        persist(resumed)
         updateLive(resumed, current)
         scheduleFallback(resumed, current)
     }
@@ -215,7 +252,7 @@ class FocusTimerController(
         if (extended == state) return false
         _timer.value = extended
         _now.value = nowMono
-        FocusTimerStore.save(context, extended, taskId())
+        persist(extended)
         updateLive(extended, nowMono)
         scheduleFallback(extended, nowMono)
         return true
@@ -242,10 +279,18 @@ class FocusTimerController(
         live.cancel()
         fallback.cancel()
         FocusTimerStore.clear(context)
+        lastPersistedRevision = FocusTimerStore.revision(context)
         _timer.value = null
         _now.value = SystemClock.elapsedRealtime()
         lastNotifiedSecond = -1
         active.value = false
+    }
+
+    /** 落盘并记下 revision：本地写入不该被 [takeExternalChange] 当成广播侧改动。 */
+    private fun persist(state: TimerState): Int {
+        val revision = FocusTimerStore.save(context, state, taskId())
+        lastPersistedRevision = revision
+        return revision
     }
 
     private fun scheduleFallback(state: TimerState, nowMono: Long) {

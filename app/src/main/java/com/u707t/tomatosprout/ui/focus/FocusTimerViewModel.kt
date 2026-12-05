@@ -23,7 +23,7 @@ import com.u707t.tomatosprout.domain.TimerEngine
 import com.u707t.tomatosprout.domain.TimerMode
 import com.u707t.tomatosprout.domain.TimerPhase
 import com.u707t.tomatosprout.domain.TimerState
-import com.u707t.tomatosprout.notify.FocusActionReceiver
+import com.u707t.tomatosprout.notify.FocusCommandProcessor
 import com.u707t.tomatosprout.notify.FocusCommandStore
 import com.u707t.tomatosprout.notify.FocusFallbackScheduler
 import com.u707t.tomatosprout.notify.FocusLiveController
@@ -59,6 +59,7 @@ class FocusTimerViewModel @Inject constructor(
     private val settingsRepo: SettingsRepository,
     private val live: FocusLiveController,
     private val fallback: FocusFallbackScheduler,
+    private val commandProcessor: FocusCommandProcessor,
     audio: FocusAudioPlayer,
     events: FocusEventBus,
     @ApplicationScope appScope: CoroutineScope,
@@ -191,6 +192,14 @@ class FocusTimerViewModel @Inject constructor(
         if (stored != null) {
             selectedTask.value = stored.taskId
             sessionTask = activeTasks.value.firstOrNull { it.id == stored.taskId }
+            val pendingStop = stored.pendingStop
+            if (pendingStop != null) {
+                // 通知/岛上的「结束」发生在进程不在时：按命令时刻直接结算，
+                // 不再拿「现在」重新判断一次（否则会补成完整番茄 + 自动打卡）
+                controller.adopt(stored.state, persist = false)
+                settlePendingStop(stored, pendingStop)
+                return
+            }
             controller.adopt(stored.state)
             if (stored.state.phase == TimerPhase.RUNNING) controller.resumeRunning()
         } else if (!startTaskId.isNullOrBlank()) {
@@ -208,12 +217,63 @@ class FocusTimerViewModel @Inject constructor(
         consumePendingCommand()
     }
 
+    /**
+     * 消费通知 / 岛上的按钮命令。
+     *
+     * v1.15.3 之前这里直接把「命令字符串」应用到现在：进程不在时命令会挂到下次打开，
+     * 于是「暂停」把后台时间也算进去、「结束」在打开时才停。现在广播侧已按命令时刻
+     * 改写好持久化快照，这里只做两件事：
+     * 1. revision 变了 → 以快照为准（暂停 / 继续 / 延长 / 待结算的结束）；
+     * 2. 快照没写成（广播侧异常中断）→ 按命令时刻补处理一次。
+     */
     private fun consumePendingCommand() {
-        when (FocusCommandStore.consume(context)) {
-            FocusActionReceiver.ACTION_TOGGLE -> togglePause()
-            FocusActionReceiver.ACTION_STOP -> requestStop()
-            FocusActionReceiver.ACTION_EXTEND -> controller.extend()
+        val external = controller.takeExternalChange()
+        if (external != null && controller.timer.value != null) {
+            val pendingStop = external.pendingStop
+            if (pendingStop != null) {
+                settlePendingStop(external, pendingStop)
+            } else if (external.state.phase == TimerPhase.FINISHED) {
+                // 没有待结算标记的 FINISHED 快照没有意义（正常结算会直接清空）
+                controller.clear()
+            } else {
+                controller.adoptExternal(external.state)
+            }
+            return
         }
+        val command = FocusCommandStore.consume(context) ?: return
+        // 兜底：广播侧没来得及写快照。按命令时刻补处理，下一轮轮询接管结果。
+        viewModelScope.launch {
+            commandProcessor.handle(command.action, command.atMono, command.atEpoch)
+        }
+    }
+
+    /**
+     * 结算一条「广播侧已按命令时刻结束」的专注。
+     *
+     * 结束时刻、是否已到计划终点都在命令按下时定好了，这里只负责落地：
+     * 自然到点 → 完成 + 自动打卡；提前结束 → 中断记录（严格模式作废）。
+     */
+    private fun settlePendingStop(
+        stored: FocusTimerStore.Stored,
+        pendingStop: FocusTimerStore.PendingStop,
+    ) {
+        val state = stored.state
+        val reason = when {
+            state.isBreak -> FocusEndReason.MANUAL_STOP
+            pendingStop.reachedEnd && state.mode == TimerMode.COUNTDOWN -> FocusEndReason.COUNTDOWN_FINISHED
+            else -> FocusEndReason.MANUAL_STOP
+        }
+        settleSnapshot(
+            snap = FocusTimerController.Stopped(
+                state = state,
+                elapsedSeconds = (state.accumulatedMillis / 1000L).toInt(),
+                nowMono = SystemClock.elapsedRealtime(),
+                nowWall = pendingStop.atEpoch,
+                reachedEnd = pendingStop.reachedEnd,
+            ),
+            reason = reason,
+            interruptReason = null,
+        )
     }
 
     /**
@@ -351,6 +411,7 @@ class FocusTimerViewModel @Inject constructor(
                 } else {
                     // 冻结计时，避免用户停留在弹窗时继续累计
                     controller.freezeForDialog()
+                    dialogFrozen = true
                     recordPrompt.value = RecordPrompt(
                         taskId = selectedTask.value,
                         taskTitle = currentTask()?.title,
@@ -369,6 +430,7 @@ class FocusTimerViewModel @Inject constructor(
                     elapsed < 30 && settings.value.ignoreShortFocus -> settle(FocusEndReason.MANUAL_STOP)
                     else -> {
                         controller.freezeForDialog()
+                        dialogFrozen = true
                         stopConfirm.value = StopConfirm(
                             actualSeconds = elapsed,
                             plannedSeconds = state.plannedSeconds,
@@ -455,6 +517,15 @@ class FocusTimerViewModel @Inject constructor(
      */
     private fun settle(reason: FocusEndReason, interruptReason: InterruptReason? = null) {
         val snap = controller.snapshot() ?: return
+        settleSnapshot(snap, reason, interruptReason)
+    }
+
+    /** 按一份「已结束」的快照落地结算；命令通道与 App 内操作共用。 */
+    private fun settleSnapshot(
+        snap: FocusTimerController.Stopped,
+        reason: FocusEndReason,
+        interruptReason: InterruptReason?,
+    ) {
         val stopped = snap.state
         val elapsed = snap.elapsedSeconds
         val nowWall = snap.nowWall

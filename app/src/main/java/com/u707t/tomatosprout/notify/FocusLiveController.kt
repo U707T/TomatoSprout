@@ -1,10 +1,13 @@
 package com.u707t.tomatosprout.notify
 
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.content.Context
-import android.content.Intent
+import android.graphics.Color
 import android.os.SystemClock
 import androidx.core.app.NotificationManagerCompat
+import com.u707t.tomatosprout.MainActivity
+import com.u707t.tomatosprout.R
 import com.u707t.tomatosprout.domain.TimerState
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -116,6 +119,33 @@ class FocusLiveController @Inject constructor(@ApplicationContext private val co
         runCatching { NotificationManagerCompat.from(context).cancel(NotificationIds.FOCUS_DONE) }
     }
 
+    /**
+     * 通知 / 岛上的「结束」被按下、但进程里没有专注页时：把实时活动换成一条静态提示，
+     * 而不是立刻撤掉。用户能看到「已结束」，回到 App 时按命令时刻结算。
+     */
+    @SuppressLint("MissingPermission") // 已通过 NotificationPermission.canPost 显式校验
+    fun notifyStopped(title: String, isBreak: Boolean) {
+        if (!NotificationPermission.canPost(context)) return
+        runCatching {
+            val notification = Notification.Builder(context, NotificationChannels.CHANNEL_FOCUS)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setLargeIcon(islandBitmap)
+                .setColor(Color.parseColor(FocusIslandPayload.accentFor(isBreak, finished = true)))
+                .setContentTitle(if (isBreak) "休息已结束" else "本次专注已结束")
+                .setContentText(if (title.isBlank()) "点这里按结束时刻结算" else "$title · 点这里按结束时刻结算")
+                .setOngoing(false)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_STATUS)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setContentIntent(ContentIntents.openApp(context, MainActivity.NAV_FOCUS))
+                .build()
+            NotificationManagerCompat.from(context).notify(NotificationIds.FOCUS_LIVE, notification)
+        }
+        lastKey = null
+        lastPostedAtMono = 0L
+    }
+
     fun cancel() {
         runCatching {
             val manager = NotificationManagerCompat.from(context)
@@ -127,42 +157,3 @@ class FocusLiveController @Inject constructor(@ApplicationContext private val co
     }
 }
 
-/**
- * 通知 / 岛上的按钮 → 广播 → 记下待处理命令，由专注页的低频轮询消费。
- *
- * 这里**不**拉起 Activity：Android 12 起禁止「通知/广播里启动 Activity」的 trampoline，
- * 真拉也只会被系统静默拦掉；而且暂停一下番茄就跳回 App 本身也很突兀。
- * App 进程不在时命令留在 SharedPreferences 里，下次打开专注页再执行，不会丢。
- */
-class FocusActionReceiver : android.content.BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.action ?: return
-        FocusCommandStore.put(context, action)
-        if (action == ACTION_STOP) {
-            NotificationManagerCompat.from(context).cancel(NotificationIds.FOCUS_LIVE)
-        }
-    }
-
-    companion object {
-        const val ACTION_TOGGLE = "com.u707t.tomatosprout.focus.TOGGLE"
-        const val ACTION_STOP = "com.u707t.tomatosprout.focus.STOP"
-        /** 延长 5 分钟：只动状态，不重建计时。 */
-        const val ACTION_EXTEND = "com.u707t.tomatosprout.focus.EXTEND"
-    }
-}
-
-object FocusCommandStore {
-    private const val PREFS = "focus_commands"
-    private const val KEY = "pending"
-
-    fun put(context: Context, action: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, action).apply()
-    }
-
-    fun consume(context: Context): String? {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val value = prefs.getString(KEY, null)
-        if (value != null) prefs.edit().remove(KEY).apply()
-        return value
-    }
-}

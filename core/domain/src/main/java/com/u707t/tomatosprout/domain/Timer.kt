@@ -130,6 +130,103 @@ object TimerEngine {
         val s = safe % 60
         return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
     }
+
+    /** 倒计时的计划结束墙钟时刻；正计时没有终点，返回 null。 */
+    fun plannedEndEpoch(state: TimerState): Long? =
+        if (state.mode == TimerMode.COUNTDOWN) state.startedAtEpoch + state.plannedSeconds * 1000L else null
+
+    /**
+     * 通知 / 岛上的按钮命令，按「按下时刻」应用到持久化快照。
+     *
+     * 进程被杀后按钮广播仍然会到达，此时没有 ViewModel：
+     * 广播侧用这个纯函数直接把命令落到快照上，App 恢复时就按命令时刻的状态结算，
+     * 不会出现「以为暂停了，回来却把后台时间也算进专注」「以为结束了，回来却补成完成」。
+     */
+    fun applyCommand(
+        state: TimerState,
+        command: TimerCommand,
+        nowMono: Long,
+        extendSeconds: Int = DEFAULT_EXTEND_SECONDS,
+    ): CommandOutcome {
+        // 先补一次 tick：倒计时可能在命令到达前已经归零，此时任何命令都要先结算而不是改计划时长
+        val ticked = tick(state, nowMono)
+        val ended = ticked.phase == TimerPhase.FINISHED
+        return when (command) {
+            TimerCommand.STOP -> CommandOutcome(
+                state = stop(ticked, nowMono),
+                effect = CommandEffect.STOPPED,
+                reachedEnd = ended,
+            )
+            TimerCommand.TOGGLE_PAUSE -> when {
+                ended -> CommandOutcome(ticked, CommandEffect.STOPPED, reachedEnd = true)
+                else -> when (val result = togglePause(ticked, nowMono)) {
+                    is PauseResult.Ok -> CommandOutcome(
+                        state = result.state,
+                        effect = if (result.state.phase == TimerPhase.PAUSED) {
+                            CommandEffect.PAUSED
+                        } else {
+                            CommandEffect.RESUMED
+                        },
+                    )
+                    else -> CommandOutcome(state, CommandEffect.IGNORED)
+                }
+            }
+            TimerCommand.EXTEND -> when {
+                ended -> CommandOutcome(ticked, CommandEffect.STOPPED, reachedEnd = true)
+                else -> {
+                    val extended = extend(ticked, extendSeconds)
+                    if (extended == ticked) {
+                        CommandOutcome(state, CommandEffect.IGNORED)
+                    } else {
+                        CommandOutcome(extended, CommandEffect.EXTENDED)
+                    }
+                }
+            }
+        }
+    }
+
+    /** 通知栏「+5 分钟」的步长。 */
+    const val DEFAULT_EXTEND_SECONDS = 300
+}
+
+/** 通知 / 岛上的按钮命令。 */
+enum class TimerCommand { TOGGLE_PAUSE, STOP, EXTEND }
+
+/** 命令落到计时状态后的效果；广播侧据此决定发什么通知，ViewModel 据此决定要不要结算。 */
+enum class CommandEffect { IGNORED, PAUSED, RESUMED, EXTENDED, STOPPED }
+
+data class CommandOutcome(
+    val state: TimerState,
+    val effect: CommandEffect,
+    /** STOP 时：命令到达前倒计时是否已经到点（决定恢复时按完成还是中断结算）。 */
+    val reachedEnd: Boolean = false,
+)
+
+/**
+ * 设备重启后的快照恢复。
+ *
+ * `runningSince` 用的是 `elapsedRealtime`，重启后归零不可用；但墙钟时刻（`savedAtEpoch`）
+ * 还能用外推法还原「这段时间计时一直在走」的已流逝时长。暂停态不累计停机时间。
+ */
+object TimerRecovery {
+    data class Recovered(val state: TimerState, val elapsedMillis: Long)
+
+    fun afterReboot(
+        state: TimerState,
+        savedAtEpoch: Long,
+        nowEpoch: Long,
+        nowMono: Long,
+    ): Recovered {
+        val downtime = (nowEpoch - savedAtEpoch).coerceAtLeast(0L)
+        return when (state.phase) {
+            TimerPhase.RUNNING -> {
+                val elapsed = state.accumulatedMillis + downtime
+                Recovered(state.copy(accumulatedMillis = elapsed, runningSince = nowMono), elapsed)
+            }
+            TimerPhase.PAUSED -> Recovered(state.copy(runningSince = null), state.accumulatedMillis)
+            else -> Recovered(state.copy(runningSince = null), state.elapsedMillis(nowMono))
+        }
+    }
 }
 
 /**
