@@ -114,7 +114,6 @@ import com.u707t.tomatosprout.ui.theme.Radii
 import com.u707t.tomatosprout.ui.theme.Sizes
 import com.u707t.tomatosprout.ui.theme.Space
 import com.u707t.tomatosprout.ui.theme.readableContentColor
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -160,11 +159,9 @@ fun TodoScreen(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var pendingUncheck by remember { mutableStateOf<Task?>(null) }
-    // 撤销条同一时间只留一条：新的进来先把上一条结算掉（删除落地），避免两条删除互相覆盖
+    // 打卡撤销条（只在组合内，撤销打卡本身已立刻执行，条消失不影响数据）；
+    // 删除撤销条由 TodoViewModel.pendingDelete 驱动，切 Tab / 旋转后仍然有效。
     var undoBar by remember { mutableStateOf<UndoBarState?>(null) }
-    var undoJob by remember { mutableStateOf<Job?>(null) }
-    // 撤销窗口内先把卡片藏起来，等窗口结束再真正写库
-    var hiddenTaskId by remember { mutableStateOf<String?>(null) }
     var reminderTask by remember { mutableStateOf<Task?>(null) }
     var reminderTime by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
@@ -186,11 +183,13 @@ fun TodoScreen(
 
     val today = ui.today
     val cards = ui.cards
+    val pendingDelete by viewModel.pendingDelete.collectAsStateWithLifecycle()
+    val pendingDeleteId = pendingDelete?.task?.id
     val filter = TaskFilter.entries[filterIndex.coerceIn(0, TaskFilter.entries.lastIndex)]
-    val visible = remember(cards, filter, sort, hideDone, hiddenTaskId, query) {
+    val visible = remember(cards, filter, sort, hideDone, pendingDeleteId, query) {
         val keyword = query.trim()
         sortCards(filterCards(cards, filter, hideDone), sort)
-            .filterNot { it.task.id == hiddenTaskId }
+            .filterNot { it.task.id == pendingDeleteId }
             .filter { card ->
                 keyword.isEmpty() ||
                     card.task.title.contains(keyword, ignoreCase = true) ||
@@ -217,14 +216,13 @@ fun TodoScreen(
     }
 
     /**
-     * 撤销条：同一时间只留一条，新的进来先把上一条结算掉（删除落地）。
-     * 用独立组件而不是 Snackbar，避免「结算消息」把撤销窗口顶掉。
+     * 打卡撤销条：同一时间只留一条。用独立组件而不是 Snackbar，
+     * 避免「结算消息」把撤销窗口顶掉。
      */
     fun pushUndo(bar: UndoBarState) {
-        undoJob?.cancel()
         undoBar?.let { previous -> previous.expire() }
         undoBar = bar
-        undoJob = scope.launch {
+        scope.launch {
             delay(UNDO_WINDOW_MS)
             if (undoBar === bar) {
                 bar.expire()
@@ -235,7 +233,6 @@ fun TodoScreen(
 
     fun performUndo() {
         val bar = undoBar ?: return
-        undoJob?.cancel()
         undoBar = null
         bar.action()
     }
@@ -265,7 +262,6 @@ fun TodoScreen(
         }
         // 用户又手动打卡了：先清掉同一任务的撤销条，避免「恢复」把这次新打卡又 toggle 掉
         if (undoBar?.taskId == card.task.id) {
-            undoJob?.cancel()
             undoBar = null
         }
         feedback?.confirm()
@@ -288,26 +284,12 @@ fun TodoScreen(
 
     /**
      * 删除：先隐藏 + 10 秒撤销窗口，窗口结束才真正写库。
+     * 撤销窗口的状态宿主是 TodoViewModel（viewModelScope），切 Tab / 旋转都不会丢；
      * 长按菜单与左滑共用这一条路径，首页不再有「确认框 / 撤销条」两套模型。
      */
     fun deleteWithUndo(task: Task) {
         feedback?.reject()
-        pushUndo(
-            UndoBarState(
-                message = "已删除「${task.title}」",
-                actionLabel = "撤销",
-                onAction = {
-                    feedback?.tap()
-                    hiddenTaskId = null
-                },
-                onExpire = {
-                    viewModel.delete(task, announce = false)
-                    hiddenTaskId = null
-                },
-                taskId = task.id,
-            ),
-        )
-        hiddenTaskId = task.id
+        viewModel.deleteWithUndo(task)
     }
 
     Scaffold(
@@ -360,8 +342,31 @@ fun TodoScreen(
                 Modifier.fillMaxWidth().padding(horizontal = Space.lg),
                 verticalArrangement = Arrangement.spacedBy(Space.sm),
             ) {
-                undoBar?.let { bar ->
-                    UndoBar(bar = bar, onAction = { performUndo() })
+                // 删除撤销条由 ViewModel 的 pendingDelete 驱动（跨 Tab / 旋转存活）；
+                // 打卡撤销条仍用组合内状态，二者同一时间只显示一条。
+                val deleteBar = remember(pendingDelete) {
+                    pendingDelete?.let { pending ->
+                        UndoBarState(
+                            message = "已删除「${pending.task.title}」",
+                            actionLabel = "撤销",
+                            onAction = {},
+                            onExpire = {},
+                            taskId = pending.task.id,
+                        )
+                    }
+                }
+                (deleteBar ?: undoBar)?.let { bar ->
+                    UndoBar(
+                        bar = bar,
+                        onAction = {
+                            if (deleteBar != null) {
+                                feedback?.tap()
+                                viewModel.undoDelete()
+                            } else {
+                                performUndo()
+                            }
+                        },
+                    )
                 }
                 SnackbarHost(snackbar)
             }

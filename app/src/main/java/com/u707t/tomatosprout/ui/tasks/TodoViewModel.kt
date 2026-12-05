@@ -1,5 +1,6 @@
 package com.u707t.tomatosprout.ui.tasks
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.u707t.tomatosprout.domain.CheckInResult
@@ -18,12 +19,16 @@ import com.u707t.tomatosprout.notify.ReminderScheduler
 import com.u707t.tomatosprout.ui.focus.FocusEventBus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -34,6 +39,9 @@ import java.util.UUID
 import javax.inject.Inject
 import kotlin.math.max
 
+/** 撤销窗口内待删除的任务；真正写库由 [TodoViewModel] 的 viewModelScope 负责。 */
+data class PendingDelete(val task: Task, val at: Long)
+
 @HiltViewModel
 class TodoViewModel @Inject constructor(
     private val useCase: TaskUseCase,
@@ -43,11 +51,23 @@ class TodoViewModel @Inject constructor(
     private val reminders: ReminderRepository,
     private val reminderScheduler: ReminderScheduler,
     private val settingsRepo: SettingsRepository,
+    private val savedStateHandle: SavedStateHandle,
     focusEvents: FocusEventBus,
 ) : ViewModel() {
     private val quickId = MutableStateFlow<String?>(null)
     private val refreshTick = MutableStateFlow(0)
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /**
+     * 待删除任务（隐藏 + 10 秒撤销窗口）。
+     *
+     * 状态必须活在 ViewModel 里：以前挂在 TodoScreen 的组合作用域上，切 Tab 让
+     * TodoRoute 出栈、旋转屏幕销毁 Activity 都会取消 delay 协程，删除被静默丢弃；
+     * 任务重新出现且用户以为已经删掉了。
+     */
+    private val _pendingDelete = MutableStateFlow<PendingDelete?>(null)
+    val pendingDelete: StateFlow<PendingDelete?> = _pendingDelete.asStateFlow()
+    private var deleteJob: Job? = null
 
     /** 排序偏好存在 DataStore 里：换设备不自带，重装 / 清数据回到手动。 */
     val sort: StateFlow<TaskSort> = settingsRepo.settings
@@ -74,6 +94,8 @@ class TodoViewModel @Inject constructor(
     }
 
     init {
+        // 进程被回收后重建：把没跑完的撤销窗口接上，超时就立即落地
+        viewModelScope.launch { restorePendingDelete() }
         // 专注页结算后主动刷新首页，并给出一次性反馈（与 Room Flow 双保险）
         viewModelScope.launch {
             focusEvents.events.collect { event ->
@@ -306,5 +328,74 @@ class TodoViewModel @Inject constructor(
             quickId.value = null
             if (announce) messages.emit("已删除「${task.title}」，历史记录已保留")
         }
+    }
+
+    /**
+     * 左滑 / 长按删除：先隐藏 + 10 秒撤销窗口，窗口结束才真正写库。
+     * 计时器跑在 [viewModelScope] 里，切 Tab、旋转屏幕都不会取消。
+     */
+    fun deleteWithUndo(task: Task) {
+        // 同一时间只留一条撤销条：上一条还没落地就先落地，避免两条删除互相覆盖
+        commitPendingDelete()
+        val at = System.currentTimeMillis()
+        _pendingDelete.value = PendingDelete(task, at)
+        savedStateHandle[KEY_PENDING_DELETE] = task.id
+        savedStateHandle[KEY_PENDING_DELETE_AT] = at
+        scheduleDelete(deadline = at + UNDO_WINDOW_MS)
+    }
+
+    /** 点「撤销」：取消到期删除，任务回到列表。 */
+    fun undoDelete() {
+        deleteJob?.cancel()
+        deleteJob = null
+        _pendingDelete.value = null
+        clearSavedPendingDelete()
+    }
+
+    private fun restorePendingDelete() {
+        val id = savedStateHandle.get<String>(KEY_PENDING_DELETE) ?: return
+        val at = savedStateHandle.get<Long>(KEY_PENDING_DELETE_AT) ?: 0L
+        val task = runCatching { useCase.observeAll().first() }
+            .getOrDefault(emptyList())
+            .firstOrNull { it.id == id && it.deletedAt == null }
+        if (task == null) {
+            clearSavedPendingDelete()
+            return
+        }
+        _pendingDelete.value = PendingDelete(task, at)
+        val deadline = at + UNDO_WINDOW_MS
+        if (System.currentTimeMillis() >= deadline) {
+            commitPendingDelete()
+        } else {
+            scheduleDelete(deadline)
+        }
+    }
+
+    private fun scheduleDelete(deadline: Long) {
+        deleteJob?.cancel()
+        deleteJob = viewModelScope.launch {
+            val wait = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+            if (wait > 0L) delay(wait)
+            commitPendingDelete()
+        }
+    }
+
+    /** 撤销窗口结束（或被下一条替换）：真正软删除。 */
+    private fun commitPendingDelete() {
+        val pending = _pendingDelete.value ?: return
+        _pendingDelete.value = null
+        deleteJob = null
+        clearSavedPendingDelete()
+        delete(pending.task, announce = false)
+    }
+
+    private fun clearSavedPendingDelete() {
+        savedStateHandle.remove<String>(KEY_PENDING_DELETE)
+        savedStateHandle.remove<Long>(KEY_PENDING_DELETE_AT)
+    }
+
+    private companion object {
+        const val KEY_PENDING_DELETE = "pending_delete_id"
+        const val KEY_PENDING_DELETE_AT = "pending_delete_at"
     }
 }
