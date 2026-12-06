@@ -45,7 +45,7 @@ internal class FocusLiveNotification(private val context: Context) {
     private val islandIcon: Icon by lazy { Icon.createWithResource(context, R.drawable.ic_island) }
 
     /** 通知卡片的大图标，系统会自己按密度缩放。 */
-    private val islandBitmap: Bitmap by lazy {
+    internal val islandBitmap: Bitmap by lazy {
         BitmapFactory.decodeResource(context.resources, R.drawable.ic_island)
     }
 

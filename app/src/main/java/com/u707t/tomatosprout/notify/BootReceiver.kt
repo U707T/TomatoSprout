@@ -14,7 +14,6 @@ import com.u707t.tomatosprout.domain.FocusSettlementInput
 import com.u707t.tomatosprout.domain.SettingsRepository
 import com.u707t.tomatosprout.domain.Task
 import com.u707t.tomatosprout.domain.TaskRepository
-import com.u707t.tomatosprout.domain.TimerEngine
 import com.u707t.tomatosprout.domain.TimerMode
 import com.u707t.tomatosprout.domain.TimerPhase
 import com.u707t.tomatosprout.domain.TimerState
@@ -64,7 +63,7 @@ class BootReceiver : BroadcastReceiver() {
                 if (boot) {
                     // 重启后单调时钟归零，上一轮实时活动通知已失效 —— 只有重启才需要撤
                     NotificationManagerCompat.from(context).cancel(NotificationIds.FOCUS_LIVE)
-                    runCatching { recoverFocus() }
+                    runCatching { recoverFocus(context) }
                 }
                 scheduler.rescheduleAll()
             } finally {
@@ -80,7 +79,7 @@ class BootReceiver : BroadcastReceiver() {
      * - 倒计时在重启期间已经到点：直接按完成结算（复用 FocusSessionUseCase，endedAt 取计划结束时刻）；
      * - 其余情况：重新落盘、重发实时活动、重排兜底闹钟，用户一打开就能继续看到进度。
      */
-    private suspend fun recoverFocus() {
+    private suspend fun recoverFocus(context: Context) {
         val stored = FocusTimerStore.load(context) ?: return
         val state = stored.state
         val config = runCatching { settings.current() }.getOrDefault(AppSettings())
@@ -97,11 +96,18 @@ class BootReceiver : BroadcastReceiver() {
             live.notifyStopped(title = title, isBreak = state.isBreak)
             return
         }
-        val plannedEnd = TimerEngine.plannedEndEpoch(state)
-        if (stored.rebooted && plannedEnd != null && state.phase == TimerPhase.RUNNING &&
-            plannedEnd <= clock.nowMillis()
-        ) {
-            // 计划结束时刻已经在重启期间过去：这次番茄确实是完成的，别等用户想起 App。
+        // 「这次专注是否真的跑满」只看**已流逝**（暂停时长不算），不能看
+        // plannedEndEpoch（= 开始 + 计划时长，忽略中途暂停）。否则中途暂停过、
+        // 还剩几分钟的专注会在重启后被误判成完成，凭空写一条完成记录并自动打卡。
+        val plannedMillis = state.plannedSeconds * 1000L
+        val reachedPlanned =
+            state.phase == TimerPhase.RUNNING && state.accumulatedMillis >= plannedMillis
+        if (stored.rebooted && reachedPlanned) {
+            // 实际跑满的时刻可能早于现在（让过一段没人处理的空窗）：
+            // 用「超出计划多少」倒推真实结束时刻，暂停过的专注也不会算成「刚结束」。
+            val overshoot = (state.accumulatedMillis - plannedMillis).coerceAtLeast(0L)
+            val endedAt = (clock.nowMillis() - overshoot)
+                .coerceAtLeast(state.startedAtEpoch)
             // 休息不写 FocusSession（否则会凭空多出一条「番茄」记录），只清快照并提示。
             if (state.isBreak) {
                 FocusTimerStore.clear(context, durable = true)
@@ -113,7 +119,7 @@ class BootReceiver : BroadcastReceiver() {
                     )
                 }
             } else {
-                settleCompletedAtBoot(state, task, config)
+                settleCompletedAtBoot(context, state, task, config, endedAt)
             }
             return
         }
@@ -141,12 +147,12 @@ class BootReceiver : BroadcastReceiver() {
     }
 
     private suspend fun settleCompletedAtBoot(
+        context: Context,
         state: TimerState,
         task: Task?,
         config: AppSettings,
+        endedAt: Long,
     ) {
-        val plannedEnd = TimerEngine.plannedEndEpoch(state) ?: return
-        val endedAt = plannedEnd.coerceAtMost(clock.nowMillis()).coerceAtLeast(state.startedAtEpoch)
         runCatching {
             focusUseCase.settle(
                 FocusSettlementInput(

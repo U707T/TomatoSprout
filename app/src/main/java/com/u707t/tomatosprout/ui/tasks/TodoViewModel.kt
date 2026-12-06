@@ -409,7 +409,7 @@ class TodoViewModel @Inject constructor(
         clearSavedPendingDelete()
     }
 
-    private fun restorePendingDelete() {
+    private suspend fun restorePendingDelete() {
         val id = savedStateHandle.get<String>(KEY_PENDING_DELETE) ?: return
         val at = savedStateHandle.get<Long>(KEY_PENDING_DELETE_AT) ?: 0L
         val task = runCatching { useCase.observeAll().first() }

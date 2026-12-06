@@ -129,7 +129,7 @@ class FocusLiveController @Inject constructor(@ApplicationContext private val co
         runCatching {
             val notification = Notification.Builder(context, NotificationChannels.CHANNEL_FOCUS)
                 .setSmallIcon(R.drawable.ic_notification)
-                .setLargeIcon(islandBitmap)
+                .setLargeIcon(builder.islandBitmap)
                 .setColor(Color.parseColor(FocusIslandPayload.accentFor(isBreak, finished = true)))
                 .setContentTitle(if (isBreak) "休息已结束" else "本次专注已结束")
                 .setContentText(if (title.isBlank()) "点这里按结束时刻结算" else "$title · 点这里按结束时刻结算")
