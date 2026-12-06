@@ -13,6 +13,9 @@ import com.u707t.tomatosprout.data.db.TaskDao
 import com.u707t.tomatosprout.data.db.WishDao
 import com.u707t.tomatosprout.data.focus.FocusTimerStore
 import com.u707t.tomatosprout.domain.AppClock
+import com.u707t.tomatosprout.notify.FocusCommandStore
+import com.u707t.tomatosprout.notify.FocusFallbackScheduler
+import com.u707t.tomatosprout.notify.FocusLiveController
 import com.u707t.tomatosprout.notify.ReminderScheduler
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -34,6 +37,8 @@ class DataResetManager @Inject constructor(
     private val reminders: ReminderDao,
     private val sync: SyncDao,
     private val reminderScheduler: ReminderScheduler,
+    private val focusLive: FocusLiveController,
+    private val focusFallback: FocusFallbackScheduler,
     private val db: AppDatabase,
     private val clock: AppClock,
 ) {
@@ -41,6 +46,11 @@ class DataResetManager @Inject constructor(
         val now = clock.nowMillis()
         // 先取消已排期的 Alarm，再删规则；否则规则没了，闹钟还会白唤醒一次
         runCatching { reminderScheduler.cancelAll() }
+        // 进行中的专注也要一并收掉：否则「清除所有数据」之后，实时活动通知还在、
+        // 倒计时兜底闹钟仍会在计划时刻叫醒用户，点通知回来还会按已删的快照结算。
+        runCatching { focusFallback.cancel() }
+        runCatching { focusLive.cancel() }
+        runCatching { FocusCommandStore.clear(context) }
         FocusTimerStore.clear(context)
         // 数据库侧整体事务：中途失败不会留下「任务删了、规则还在」的半清理状态
         db.withTransaction {

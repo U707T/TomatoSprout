@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.u707t.tomatosprout.ui.components.BackBar
+import com.u707t.tomatosprout.ui.components.ConfirmDialog
 import com.u707t.tomatosprout.ui.components.SoftCard
 import com.u707t.tomatosprout.ui.feedback.LocalFeedback
 import com.u707t.tomatosprout.ui.theme.Radii
@@ -71,6 +72,10 @@ fun WebDavScreen(
     var password by remember { mutableStateOf("") }
     var path by remember { mutableStateOf("/tomatosprout") }
     var wifiOnly by remember { mutableStateOf(true) }
+    var confirmInsecureSync by remember { mutableStateOf(false) }
+    // http 是明文：Basic 凭据与全部打卡/专注记录会明文走网络。自建 WebDAV 常用 http，
+    // 不能直接禁止，但必须让用户看见并在同步前确认一次。
+    val insecureServer = server.trim().startsWith("http://", ignoreCase = true)
 
     LaunchedEffect(settings) {
         if (!initialized) {
@@ -116,6 +121,15 @@ fun WebDavScreen(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (insecureServer) {
+                    Text(
+                        "当前为明文 http 连接：用户名、密码与全部打卡/专注记录会以明文传输。" +
+                            "建议改用 https；只在自己可信任的内网使用。",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
                 Spacer(Modifier.height(Space.sm))
                 OutlinedTextField(
                     value = username,
@@ -196,7 +210,11 @@ fun WebDavScreen(
             Button(
                 onClick = {
                     feedback?.tap()
-                    viewModel.sync(server, username, password, path, wifiOnly)
+                    if (insecureServer) {
+                        confirmInsecureSync = true
+                    } else {
+                        viewModel.sync(server, username, password, path, wifiOnly)
+                    }
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 enabled = !busy && server.isNotBlank(),
@@ -228,5 +246,20 @@ fun WebDavScreen(
             }
             Spacer(Modifier.height(Space.xxl))
         }
+    }
+
+    if (confirmInsecureSync) {
+        ConfirmDialog(
+            title = "使用明文 http 同步？",
+            message = "本次同步会把用户名、密码与全部打卡/专注记录明文发送到服务器。" +
+                "确认这是你自己的内网服务器，或取消并改用 https。",
+            confirmLabel = "仍要同步",
+            destructive = true,
+            onConfirm = {
+                confirmInsecureSync = false
+                viewModel.sync(server, username, password, path, wifiOnly)
+            },
+            onDismiss = { confirmInsecureSync = false },
+        )
     }
 }

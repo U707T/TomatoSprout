@@ -13,8 +13,12 @@ import com.u707t.tomatosprout.domain.TimerCommand
 import com.u707t.tomatosprout.domain.TimerEngine
 import com.u707t.tomatosprout.domain.TimerMode
 import com.u707t.tomatosprout.domain.TimerPhase
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
 import dagger.hilt.android.AndroidEntryPoint
+import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -59,7 +63,37 @@ class FocusActionReceiver : BroadcastReceiver() {
         const val ACTION_STOP = "com.u707t.tomatosprout.focus.STOP"
         /** 延长 5 分钟：只动状态，不重建计时。 */
         const val ACTION_EXTEND = "com.u707t.tomatosprout.focus.EXTEND"
+
+        /**
+         * 从**非广播**入口（Activity 收到的 Intent extra）执行一条命令。
+         *
+         * 与 [onReceive] 走同一套语义：先记按下时刻、再由 [FocusCommandProcessor]
+         * 按那一刻改写持久化快照。以前 extra 入口只写命令字符串、不记时刻也不处理，
+         * 于是「通知里点了按钮，回到 App 什么也没发生」。
+         *
+         * 用 EntryPoint 取处理器：Activity 不是 Hilt 的注入目标（只标了
+         * `@AndroidEntryPoint`，字段注入要额外声明），这里只需要一个单例。
+         */
+        fun dispatch(context: Context, action: String) {
+            val atMono = SystemClock.elapsedRealtime()
+            val atEpoch = System.currentTimeMillis()
+            FocusCommandStore.put(context, action, atMono, atEpoch)
+            val processor = EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                FocusCommandEntryPoint::class.java,
+            ).focusCommandProcessor()
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { processor.handle(action, atMono, atEpoch) }
+            }
+        }
     }
+}
+
+/** 给非广播入口取 [FocusCommandProcessor]（Activity 的 Intent extra 路径）。 */
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface FocusCommandEntryPoint {
+    fun focusCommandProcessor(): FocusCommandProcessor
 }
 
 /**

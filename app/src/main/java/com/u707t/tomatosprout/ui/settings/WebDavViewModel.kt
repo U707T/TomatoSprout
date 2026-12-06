@@ -39,6 +39,26 @@ class WebDavViewModel @Inject constructor(
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
+    /**
+     * 服务器地址只接受 `http(s)`：Basic 凭据与全量打卡/专注记录都会随请求走网络，
+     * 其它协议没有意义，还可能是用户手滑漏了 scheme。
+     *
+     * 空地址是合法的（用于关闭同步），由调用方决定是否要求非空。
+     */
+    private fun serverProblem(server: String): String? {
+        val trimmed = server.trim()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase()
+        return if (lower.startsWith("https://") || lower.startsWith("http://")) {
+            null
+        } else {
+            "服务器地址需以 http:// 或 https:// 开头"
+        }
+    }
+
+    private fun requiredServerProblem(server: String): String? =
+        if (server.isBlank()) "请先填写服务器地址" else serverProblem(server)
+
     private suspend fun saveFields(server: String, username: String, password: String, path: String, wifiOnly: Boolean) {
         settingsRepo.update {
             it.copy(
@@ -53,6 +73,10 @@ class WebDavViewModel @Inject constructor(
 
     fun save(server: String, username: String, password: String, path: String, wifiOnly: Boolean) {
         viewModelScope.launch {
+            serverProblem(server)?.let {
+                messages.emit(it)
+                return@launch
+            }
             _busy.value = true
             try {
                 runCatching { saveFields(server, username, password, path, wifiOnly) }
@@ -66,6 +90,10 @@ class WebDavViewModel @Inject constructor(
 
     fun test(server: String, username: String, password: String, path: String, wifiOnly: Boolean) {
         viewModelScope.launch {
+            requiredServerProblem(server)?.let {
+                messages.emit(it)
+                return@launch
+            }
             _busy.value = true
             try {
                 val saved = runCatching {
@@ -81,6 +109,10 @@ class WebDavViewModel @Inject constructor(
 
     fun sync(server: String, username: String, password: String, path: String, wifiOnly: Boolean) {
         viewModelScope.launch {
+            requiredServerProblem(server)?.let {
+                messages.emit(it)
+                return@launch
+            }
             _busy.value = true
             try {
                 val result = runCatching {
