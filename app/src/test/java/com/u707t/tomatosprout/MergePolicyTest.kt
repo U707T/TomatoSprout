@@ -17,10 +17,36 @@ class MergePolicyTest {
     )
 
     @Test
-    fun `first sync treats every difference as changed`() {
+    fun `changed without baseline is true but first sync uses updatedAt instead`() {
         assertTrue(MergePolicy.changed(1L, lastSync = 0L))
         assertTrue(MergePolicy.changed(0L, lastSync = 0L))
         assertEquals(emptySet<String>(), MergePolicy.protectedTaskIds(listOf(task("a", 1L)), 0L))
+    }
+
+    @Test
+    fun `first sync takes the newer side instead of creating conflict copies`() {
+        assertEquals(
+            MergePolicy.FirstSyncChoice.TAKE_REMOTE,
+            MergePolicy.firstSyncChoice(localUpdatedAt = 1_000L, remoteUpdatedAt = 2_000L),
+        )
+        assertEquals(
+            MergePolicy.FirstSyncChoice.KEEP_LOCAL,
+            MergePolicy.firstSyncChoice(localUpdatedAt = 2_000L, remoteUpdatedAt = 1_000L),
+        )
+        // 时间戳完全相同、内容却不同：无法判断谁更新，保留一份冲突副本
+        assertEquals(
+            MergePolicy.FirstSyncChoice.CONFLICT,
+            MergePolicy.firstSyncChoice(localUpdatedAt = 2_000L, remoteUpdatedAt = 2_000L),
+        )
+    }
+
+    @Test
+    fun `first sync protects locally newer rules but not remote-newer ones`() {
+        val local = listOf(task("local-newer", 2_000L), task("remote-newer", 1_000L), task("local-only", 3_000L))
+        val remote = listOf(task("local-newer", 1_000L), task("remote-newer", 2_000L))
+        val protected = MergePolicy.firstSyncProtectedTaskIds(local, remote)
+
+        assertEquals(setOf("local-newer"), protected)
     }
 
     @Test

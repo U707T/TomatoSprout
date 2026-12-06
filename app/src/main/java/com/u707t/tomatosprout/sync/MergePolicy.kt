@@ -17,6 +17,22 @@ object MergePolicy {
     fun changed(updatedAt: Long, lastSync: Long): Boolean =
         lastSync <= 0L || updatedAt > changedSince(lastSync)
 
+    /** 首次同步（没有共同基线）时单条任务的选择。 */
+    enum class FirstSyncChoice { TAKE_REMOTE, KEEP_LOCAL, CONFLICT }
+
+    /**
+     * 首次同步没有「上次同步时刻」可比较，`changed()` 会把两端所有差异都当成
+     * 「双方都改过」，于是同一批任务被批量复制成「（冲突副本）」。
+     *
+     * 改为按 `updatedAt` 取较新者：只有时间戳完全相同、内容却不同时才建冲突副本
+     * （无法判断谁更新，宁可多留一份也不静默丢改动）。
+     */
+    fun firstSyncChoice(localUpdatedAt: Long, remoteUpdatedAt: Long): FirstSyncChoice = when {
+        remoteUpdatedAt > localUpdatedAt -> FirstSyncChoice.TAKE_REMOTE
+        localUpdatedAt > remoteUpdatedAt -> FirstSyncChoice.KEEP_LOCAL
+        else -> FirstSyncChoice.CONFLICT
+    }
+
     /**
      * 规则保护名单：只包含「合并前就存在、且本地改过」的任务。
      *
@@ -30,4 +46,22 @@ object MergePolicy {
         } else {
             localTasksBeforeMerge.filter { it.updatedAt > changedSince(lastSync) }.map { it.id }.toSet()
         }
+
+    /**
+     * 首次同步的规则保护名单：本地任务比远端同名任务新（或同时间戳、随后按冲突处理）
+     * 时保留本地规则，避免旧远端的排期 / 目标覆盖刚在本机改过的规则。
+     */
+    fun firstSyncProtectedTaskIds(
+        localTasksBeforeMerge: Collection<Task>,
+        remoteTasks: Collection<Task>,
+    ): Set<String> {
+        val remoteById = remoteTasks.associateBy { it.id }
+        return localTasksBeforeMerge
+            .filter { local ->
+                val remote = remoteById[local.id]
+                remote != null && local.updatedAt >= remote.updatedAt
+            }
+            .map { it.id }
+            .toSet()
+    }
 }

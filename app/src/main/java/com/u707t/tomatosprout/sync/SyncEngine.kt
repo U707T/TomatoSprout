@@ -17,6 +17,7 @@ import com.u707t.tomatosprout.data.db.AppDatabase
 import com.u707t.tomatosprout.data.db.SyncLogEntity
 import com.u707t.tomatosprout.data.db.SyncManifestEntity
 import com.u707t.tomatosprout.data.db.SyncDao
+import com.u707t.tomatosprout.data.db.TaskEntity
 import com.u707t.tomatosprout.data.db.toDomain
 import com.u707t.tomatosprout.data.db.toEntity
 import com.u707t.tomatosprout.domain.AppClock
@@ -261,6 +262,22 @@ class SyncEngine @Inject constructor(
                 return@forEach
             }
             if (localTask.toEntity() == r) return@forEach
+            if (lastSync <= 0L) {
+                // 首次同步没有共同基线：按 updatedAt 取较新者，只有时间戳相同才建冲突副本。
+                // 以前 changed() 对 lastSync=0 恒为 true，两端所有差异都会被复制成「（冲突副本）」。
+                when (MergePolicy.firstSyncChoice(localTask.updatedAt, r.updatedAt)) {
+                    MergePolicy.FirstSyncChoice.TAKE_REMOTE -> {
+                        tasks.upsert(r.toDomain())
+                        report += MergeReport(updated = 1)
+                    }
+                    MergePolicy.FirstSyncChoice.KEEP_LOCAL -> report += MergeReport(skipped = 1)
+                    MergePolicy.FirstSyncChoice.CONFLICT -> {
+                        saveRemoteAsConflict(r, remote, now)
+                        report += MergeReport(conflicts = 1)
+                    }
+                }
+                return@forEach
+            }
             val remoteChanged = MergePolicy.changed(r.updatedAt, lastSync)
             val localChanged = MergePolicy.changed(localTask.updatedAt, lastSync)
             when {
@@ -271,46 +288,7 @@ class SyncEngine @Inject constructor(
                 }
                 remoteChanged && localChanged -> {
                     // 双方都改过：保留本地版本，远端版本另存为冲突副本
-                    if (r.deletedAt == null) {
-                        // 确定性 id：同一远端版本重试时不会生成第二份副本
-                        val copyId = "conflict-${r.id}-${r.updatedAt}"
-                        val copy = r.copy(
-                            id = copyId,
-                            title = r.title + "（冲突副本）",
-                            parentId = null,
-                            createdAt = now,
-                            updatedAt = now,
-                        )
-                        // insertIgnore：副本已存在时保持原样，重试幂等
-                        tasks.restoreAll(TaskBundle(tasks = listOf(copy.toDomain())), overwrite = false)
-                        // 冲突副本必须带上自己的规则，否则会变成一条没有习惯/目标/提醒的裸任务
-                        remote.habitRules.firstOrNull { it.taskId == r.id }?.let {
-                            tasks.upsertHabitRule(it.copy(taskId = copyId).toDomain())
-                        }
-                        remote.goalRules.firstOrNull { it.taskId == r.id }?.let {
-                            tasks.upsertGoalRule(it.copy(taskId = copyId).toDomain())
-                        }
-                        remote.reminders.firstOrNull { it.taskId == r.id }?.let {
-                            reminders.upsert(
-                                it.copy(
-                                    id = "conflict-rem-${it.id}-${r.updatedAt}",
-                                    taskId = copyId,
-                                ).toDomain(),
-                            )
-                        }
-                        val childCopies = remote.subTasks
-                            .filter { it.parentTaskId == r.id }
-                            .map {
-                                it.copy(
-                                    id = "conflict-sub-${it.id}-${r.updatedAt}",
-                                    parentTaskId = copyId,
-                                    updatedAt = now,
-                                )
-                            }
-                        if (childCopies.isNotEmpty()) {
-                            subTasks.mergeAll(childCopies.map { it.toDomain() })
-                        }
-                    }
+                    saveRemoteAsConflict(r, remote, now)
                     report += MergeReport(conflicts = 1)
                 }
                 else -> report += MergeReport(skipped = 1)
@@ -320,7 +298,14 @@ class SyncEngine @Inject constructor(
         // 规则跟随任务。保护名单必须在插入远端新任务之前算：
         // 远端新建任务同样有 updatedAt > lastSync，但它不是「本地改过」，
         // 否则它的习惯 / 目标规则会被跳过，变成没有排期的裸任务。
-        val protectedIds = MergePolicy.protectedTaskIds(localTasks.values, lastSync)
+        val protectedIds = if (lastSync <= 0L) {
+            MergePolicy.firstSyncProtectedTaskIds(
+                localTasksBeforeMerge = localTasks.values,
+                remoteTasks = remote.tasks.map { it.toDomain() },
+            )
+        } else {
+            MergePolicy.protectedTaskIds(localTasks.values, lastSync)
+        }
         val localAfter = tasks.captureAll().tasks.associateBy { it.id }
         val validTaskIds = localAfter.keys
         // 规则只合并到「未删除且类型匹配」的任务：
@@ -355,6 +340,51 @@ class SyncEngine @Inject constructor(
             badges.unlock(setOf(badge.badgeKey), badge.unlockedAt ?: now)
         }
         return report
+    }
+
+    /**
+     * 保留本地版本，把远端版本另存为确定性 id 的「冲突副本」。
+     * 副本必须带上自己的规则（习惯 / 目标 / 提醒 / 子任务），否则会变成裸任务。
+     */
+    private suspend fun saveRemoteAsConflict(r: TaskEntity, remote: SyncSnapshot, now: Long) {
+        if (r.deletedAt != null) return
+        // 确定性 id：同一远端版本重试时不会生成第二份副本
+        val copyId = "conflict-${r.id}-${r.updatedAt}"
+        val copy = r.copy(
+            id = copyId,
+            title = r.title + "（冲突副本）",
+            parentId = null,
+            createdAt = now,
+            updatedAt = now,
+        )
+        // insertIgnore：副本已存在时保持原样，重试幂等
+        tasks.restoreAll(TaskBundle(tasks = listOf(copy.toDomain())), overwrite = false)
+        remote.habitRules.firstOrNull { it.taskId == r.id }?.let {
+            tasks.upsertHabitRule(it.copy(taskId = copyId).toDomain())
+        }
+        remote.goalRules.firstOrNull { it.taskId == r.id }?.let {
+            tasks.upsertGoalRule(it.copy(taskId = copyId).toDomain())
+        }
+        remote.reminders.firstOrNull { it.taskId == r.id }?.let {
+            reminders.upsert(
+                it.copy(
+                    id = "conflict-rem-${it.id}-${r.updatedAt}",
+                    taskId = copyId,
+                ).toDomain(),
+            )
+        }
+        val childCopies = remote.subTasks
+            .filter { it.parentTaskId == r.id }
+            .map {
+                it.copy(
+                    id = "conflict-sub-${it.id}-${r.updatedAt}",
+                    parentTaskId = copyId,
+                    updatedAt = now,
+                )
+            }
+        if (childCopies.isNotEmpty()) {
+            subTasks.mergeAll(childCopies.map { it.toDomain() })
+        }
     }
 
     private suspend fun applySettings(dto: SettingsDto) {
