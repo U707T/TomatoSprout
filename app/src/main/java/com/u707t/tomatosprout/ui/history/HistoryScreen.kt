@@ -2,6 +2,8 @@ package com.u707t.tomatosprout.ui.history
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +58,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.u707t.tomatosprout.ui.components.AppBottomSheet
 import com.u707t.tomatosprout.ui.components.BackBar
+import com.u707t.tomatosprout.ui.components.FilterPill
 import com.u707t.tomatosprout.ui.feedback.LocalFeedback
 import com.u707t.tomatosprout.ui.theme.Radii
 import com.u707t.tomatosprout.ui.theme.Space
@@ -75,6 +78,7 @@ fun HistoryScreen(
     val feedback = LocalFeedback.current
     var noteRecord by remember { mutableStateOf<HistoryRecordUi?>(null) }
     var noteText by remember { mutableStateOf("") }
+    var noteMood by remember { mutableStateOf<Int?>(null) }
     var showMakeup by remember { mutableStateOf(false) }
     /** 待确认删除的记录 / 待确认补卡的习惯：都是破坏性或不可逆操作的二次确认。 */
     var deletingRecord by remember { mutableStateOf<HistoryRecordUi?>(null) }
@@ -169,6 +173,7 @@ fun HistoryScreen(
                             // 任务已删除也允许打开：记录本身还能写心得 / 删除
                             noteRecord = record
                             noteText = record.note.orEmpty()
+                            noteMood = record.mood
                         },
                     )
                 }
@@ -213,10 +218,31 @@ fun HistoryScreen(
                 minLines = 3,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (record.kind == "checkin") {
+                Spacer(Modifier.height(Space.md))
+                Text(
+                    "此刻心情（可选，只影响记录回顾，不参与连续天数）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(Space.sm))
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                ) {
+                    (1..5).forEach { value ->
+                        FilterPill(
+                            text = MOOD_EMOJI[value - 1],
+                            selected = noteMood == value,
+                            onClick = { feedback?.tap(); noteMood = if (noteMood == value) null else value },
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(Space.md))
             Button(
                 onClick = {
-                    viewModel.saveNote(record, noteText)
+                    viewModel.saveNote(record, noteText, noteMood)
                     noteRecord = null
                 },
                 shape = RoundedCornerShape(Radii.sm),
@@ -570,11 +596,7 @@ private fun TimelineRecordCard(record: HistoryRecordUi, onClick: () -> Unit) {
     }
 }
 
-private fun moodEmoji(mood: Int): String = when (mood) {
-    1 -> "😌"
-    2 -> "🙂"
-    3 -> "😐"
-    4 -> "😮‍💨"
-    5 -> "😣"
-    else -> ""
-}
+private fun moodEmoji(mood: Int): String = MOOD_EMOJI.getOrElse(mood - 1) { "" }
+
+/** 心情 1–5：从放松到难受，与旧 moodEmoji 的映射保持一致。 */
+private val MOOD_EMOJI = listOf("😌", "🙂", "😐", "😮‍💨", "😣")

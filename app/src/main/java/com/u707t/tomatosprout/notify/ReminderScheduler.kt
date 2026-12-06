@@ -8,6 +8,7 @@ import android.content.Intent
 import com.u707t.tomatosprout.domain.AppClock
 import com.u707t.tomatosprout.domain.ReminderRepository
 import com.u707t.tomatosprout.domain.ReminderRule
+import com.u707t.tomatosprout.domain.ReminderSchedule
 import com.u707t.tomatosprout.domain.SettingsRepository
 import com.u707t.tomatosprout.domain.TaskRepository
 import dagger.hilt.android.AndroidEntryPoint
@@ -16,8 +17,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZonedDateTime
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -80,16 +79,12 @@ class ReminderScheduler @Inject constructor(
         alarmManager.cancel(pending)
     }
 
-    fun nextTrigger(rule: ReminderRule, now: ZonedDateTime): ZonedDateTime? {
-        val time = runCatching { LocalTime.parse(rule.timeOfDay) }.getOrNull() ?: return null
-        for (offset in 0..7) {
-            val date: LocalDate = now.toLocalDate().plusDays(offset.toLong())
-            if (((rule.weekdaysMask shr (date.dayOfWeek.value - 1)) and 1) != 1 && rule.weekdaysMask != 0) continue
-            val candidate = ZonedDateTime.of(date, time, now.zone)
-            if (candidate.toInstant().toEpochMilli() > now.toInstant().toEpochMilli() + 5_000) return candidate
-        }
-        return null
-    }
+    /**
+     * 下一次触发时刻：委托给 domain 的 [ReminderSchedule.next]，
+     * 保证设置页「下次提醒」文案与真正排入 AlarmManager 的时间同源。
+     */
+    fun nextTrigger(rule: ReminderRule, now: ZonedDateTime): ZonedDateTime? =
+        ReminderSchedule.next(rule.timeOfDay, rule.weekdaysMask, now)
 }
 
 @AndroidEntryPoint
@@ -115,6 +110,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 ) {
                     notifier.notifyReminder(
                         ruleId = rule.id,
+                        taskId = task.id,
                         title = "该打卡啦：${task.title}",
                         body = "完成今天的小目标，连续记录又向前一步。",
                     )

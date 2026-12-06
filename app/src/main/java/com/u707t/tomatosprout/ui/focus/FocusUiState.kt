@@ -5,6 +5,7 @@ import com.u707t.tomatosprout.domain.Badge
 import com.u707t.tomatosprout.domain.InterruptReason
 import com.u707t.tomatosprout.domain.Task
 import com.u707t.tomatosprout.domain.TimerState
+import com.u707t.tomatosprout.domain.TodayFocusSummary
 import java.time.LocalDate
 
 data class SessionSummary(
@@ -69,6 +70,8 @@ data class FocusUiState(
     val immersive: Boolean = false,
     val audioTrack: FocusAudioOption = FocusAudioOption.NONE,
     val audioPlaying: Boolean = false,
+    /** 今日已专注：空闲态给「选多久」一个参考，口径与首页/统计一致。 */
+    val todayFocus: TodayFocusSummary = TodayFocusSummary(0, 0, 0),
 ) {
     val isRunning: Boolean get() = timer?.isActive == true
     val selectedTask: Task? get() = tasks.firstOrNull { it.id == selectedTaskId }

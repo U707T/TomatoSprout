@@ -64,6 +64,7 @@ fun WebDavScreen(
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
+    val logs by viewModel.logs.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val feedback = LocalFeedback.current
     var initialized by remember { mutableStateOf(false) }
@@ -238,6 +239,39 @@ fun WebDavScreen(
                     } ?: "从未"),
                     style = MaterialTheme.typography.labelMedium,
                 )
+                // 最近一次同步的常驻摘要：手动同步结果只在 Snackbar 里停留几秒，
+                // 这里把条目数 / 冲突数 / 失败原因留在页面上，直到下一次同步覆盖它。
+                val latest = logs.firstOrNull()
+                if (latest == null) {
+                    Text(
+                        "还没有同步记录",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "最近一次：" + (if (latest.error) "失败" else "成功") +
+                            " · 合并 ${latest.items} 条 · 冲突 ${latest.conflicts} 条",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (latest.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (latest.message.isNotBlank()) {
+                        Text(
+                            latest.message,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (latest.error) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            feedback?.tap()
+                            onOpenLogs()
+                        },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    ) { Text("查看日志") }
+                }
                 Text(
                     "同步只在点击按钮时触发；失败后最多自动重试 3 次。未配置服务器时不会发起任何网络请求。",
                     style = MaterialTheme.typography.labelMedium,

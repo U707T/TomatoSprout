@@ -10,6 +10,7 @@ import com.u707t.tomatosprout.domain.CheckInResult
 import com.u707t.tomatosprout.domain.CheckInUseCase
 import com.u707t.tomatosprout.domain.FocusRepository
 import com.u707t.tomatosprout.domain.HabitSchedule
+import com.u707t.tomatosprout.domain.HistoryDateSelection
 import com.u707t.tomatosprout.domain.InterruptReason
 import com.u707t.tomatosprout.domain.StatsData
 import com.u707t.tomatosprout.domain.StatsUseCase
@@ -24,6 +25,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -89,9 +92,12 @@ class HistoryViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     private val taskFilter: String? = savedStateHandle.get<String>("taskId")
-    private val initialDate: LocalDate = savedStateHandle.get<String>("date")
+    /** 路由显式指定的日期（从统计页 / 任务面板进入）；null = 首次打开，允许回退到最近有记录的一天。 */
+    private val explicitDate: LocalDate? = savedStateHandle.get<String>("date")
         ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        ?: clock.today()
+    private val initialDate: LocalDate = explicitDate ?: clock.today()
+    /** 用户手动选过日期后，首次回退不再改跳。 */
+    private var userPickedDate = false
 
     private val selectedDate = MutableStateFlow(initialDate)
     private val month = MutableStateFlow(YearMonth.from(initialDate))
@@ -109,6 +115,25 @@ class HistoryViewModel @Inject constructor(
     }
         .catch { emit(HistoryUiState(loading = false, error = it.message ?: "历史记录加载失败")) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HistoryUiState())
+
+    init {
+        // 首次打开且今天没有记录：自动定位到最近有记录的一天，避免空日历 + 空时间轴。
+        // 只在没有显式日期、且用户还没手动选过日期时做一次。
+        if (explicitDate == null) {
+            viewModelScope.launch {
+                val data = statsState.filterNotNull().first()
+                if (userPickedDate) return@launch
+                val zone: ZoneId = clock.zone()
+                val recordDates = data.checks.map { it.date }.toSet() +
+                    data.sessions.map { it.attributedLocalDate(zone) }
+                val target = HistoryDateSelection.initial(data.today, recordDates, null)
+                if (target != selectedDate.value) {
+                    selectedDate.value = target
+                    month.value = YearMonth.from(target)
+                }
+            }
+        }
+    }
 
     private fun build(data: StatsData, date: LocalDate, selectedMonth: YearMonth): HistoryUiState {
         val zone: ZoneId = clock.zone()
@@ -211,17 +236,20 @@ class HistoryViewModel @Inject constructor(
     }
 
     fun selectDate(date: LocalDate) {
+        userPickedDate = true
         selectedDate.value = date
         month.value = YearMonth.from(date)
     }
 
     fun previousMonth() {
+        userPickedDate = true
         val next = month.value.minusMonths(1)
         month.value = next
         selectedDate.value = next.atDay(1)
     }
 
     fun nextMonth() {
+        userPickedDate = true
         val next = month.value.plusMonths(1)
         month.value = next
         selectedDate.value = next.atDay(1)
@@ -231,14 +259,15 @@ class HistoryViewModel @Inject constructor(
         selectDate(clock.today())
     }
 
-    fun saveNote(record: HistoryRecordUi, note: String) {
+    fun saveNote(record: HistoryRecordUi, note: String, mood: Int? = record.mood) {
         // 记录本身与任务解耦：任务被删除后仍然允许补写心得（原实现把这类记录设成只读）
         viewModelScope.launch {
             runCatching {
                 if (record.kind == "focus") {
+                    // 专注记录只有 note 列；心情存在打卡记录上（CheckIn.mood），这里不写 mood
                     focusRepo.updateNote(record.id, note.takeIf { it.isNotBlank() }, clock.nowMillis())
                 } else {
-                    checkIn.updateMeta(record.id, note.takeIf { it.isNotBlank() }, record.mood)
+                    checkIn.updateMeta(record.id, note.takeIf { it.isNotBlank() }, mood)
                 }
             }.onSuccess { messages.emit("心得已保存") }
                 .onFailure { messages.emit(it.message ?: "保存失败") }

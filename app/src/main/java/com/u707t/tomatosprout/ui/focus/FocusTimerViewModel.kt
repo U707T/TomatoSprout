@@ -15,6 +15,7 @@ import com.u707t.tomatosprout.domain.InterruptReason
 import com.u707t.tomatosprout.domain.PauseResult
 import com.u707t.tomatosprout.domain.SessionAttribution
 import com.u707t.tomatosprout.domain.SettingsRepository
+import com.u707t.tomatosprout.domain.StatsUseCase
 import com.u707t.tomatosprout.domain.SystemAppClock
 import com.u707t.tomatosprout.domain.Task
 import com.u707t.tomatosprout.domain.TaskRepository
@@ -23,6 +24,8 @@ import com.u707t.tomatosprout.domain.TimerEngine
 import com.u707t.tomatosprout.domain.TimerMode
 import com.u707t.tomatosprout.domain.TimerPhase
 import com.u707t.tomatosprout.domain.TimerState
+import com.u707t.tomatosprout.domain.TodayFocus
+import com.u707t.tomatosprout.domain.TodayFocusSummary
 import com.u707t.tomatosprout.notify.FocusCommandProcessor
 import com.u707t.tomatosprout.notify.FocusCommandStore
 import com.u707t.tomatosprout.notify.FocusFallbackScheduler
@@ -38,6 +41,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -57,6 +61,7 @@ class FocusTimerViewModel @Inject constructor(
     focusRepo: FocusRepository,
     private val tasks: TaskRepository,
     private val settingsRepo: SettingsRepository,
+    private val stats: StatsUseCase,
     private val live: FocusLiveController,
     private val fallback: FocusFallbackScheduler,
     private val commandProcessor: FocusCommandProcessor,
@@ -82,6 +87,10 @@ class FocusTimerViewModel @Inject constructor(
     val exit: SharedFlow<FocusExit> = _exit.asSharedFlow()
     private val prefs = FocusPreferencesController(audio)
     private val settings = settingsRepo.settings.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+    /** 今日已专注：空闲态时长选择的参考，与首页 / 统计共用 TodayFocus 口径。 */
+    private val todayFocus: StateFlow<TodayFocusSummary> = stats.observe()
+        .map { TodayFocus.of(it, SystemAppClock.zone()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TodayFocusSummary(0, 0, 0))
     private val settlement = FocusSettlementRunner(
         appScope = appScope,
         useCase = focusSessionUseCase,
@@ -141,7 +150,8 @@ class FocusTimerViewModel @Inject constructor(
         ) { keep, bright, full, track, playing ->
             PrefState(keep, bright, full, track, playing)
         },
-    ) { core, config, overlay, prefs ->
+        todayFocus,
+    ) { core, config, overlay, prefs, today ->
         FocusUiState(
             loading = false,
             timer = core.timer,
@@ -160,6 +170,7 @@ class FocusTimerViewModel @Inject constructor(
             immersive = prefs.full,
             audioTrack = prefs.track,
             audioPlaying = prefs.playing,
+            todayFocus = today,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FocusUiState())
 

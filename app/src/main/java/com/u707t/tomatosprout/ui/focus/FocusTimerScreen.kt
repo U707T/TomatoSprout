@@ -90,6 +90,7 @@ import com.u707t.tomatosprout.domain.TaskType
 import com.u707t.tomatosprout.domain.TimerEngine
 import com.u707t.tomatosprout.domain.TimerMode
 import com.u707t.tomatosprout.domain.TimerPhase
+import com.u707t.tomatosprout.domain.TodayFocusSummary
 import com.u707t.tomatosprout.ui.components.ConfirmDialog
 import com.u707t.tomatosprout.ui.feedback.LocalFeedback
 import kotlin.math.max
@@ -350,6 +351,7 @@ fun FocusTimerScreen(
                 strict = timer?.strict == true,
                 pomoIndex = (task?.completedPomos ?: 0) + 1,
                 crossDay = crossDay,
+                todayFocus = ui.todayFocus,
                 taskTitle = task?.title,
                 taskIcon = task?.icon,
                 taskMenu = taskMenu,
@@ -574,6 +576,7 @@ private fun CenterBlock(
     strict: Boolean,
     pomoIndex: Int,
     crossDay: Boolean,
+    todayFocus: TodayFocusSummary,
     taskTitle: String?,
     taskIcon: String?,
     taskMenu: Boolean,
@@ -626,6 +629,14 @@ private fun CenterBlock(
                 color = Color.White.copy(alpha = 0.42f),
                 fontSize = 10.sp,
                 letterSpacing = 1.sp,
+            )
+            Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
+            // 空闲态给「今天选多久」一个参考；口径见 TodayFocus（番茄只数倒计时完成）
+            Text(
+                "今日已专注 ${todayFocus.minutes} 分钟 · ${todayFocus.pomos} 个番茄",
+                color = Color.White.copy(alpha = 0.55f),
+                fontSize = 11.sp,
+                letterSpacing = 0.5.sp,
             )
         } else {
             Text(

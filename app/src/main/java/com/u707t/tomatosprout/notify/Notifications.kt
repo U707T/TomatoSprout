@@ -102,15 +102,17 @@ object ContentIntents {
 @Singleton
 class ReminderNotifier @Inject constructor(@ApplicationContext private val context: Context) {
     @SuppressLint("MissingPermission") // 已通过 NotificationPermission.canPost 显式校验
-    fun notifyReminder(ruleId: String, title: String, body: String) {
+    fun notifyReminder(ruleId: String, taskId: String?, title: String, body: String) {
         if (!NotificationPermission.canPost(context)) return
+        val navigate = taskId?.takeIf { it.isNotBlank() }?.let { "task:$it" }
         val builder = NotificationCompat.Builder(context, NotificationChannels.CHANNEL_REMINDER)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
-            .setContentIntent(ContentIntents.openApp(context))
+            // 点击直达对应任务：任务页滚动定位并短暂高亮；任务已删除时退回任务页
+            .setContentIntent(ContentIntents.openApp(context, navigate))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         NotificationManagerCompat.from(context)
             // hashCode 后 16 位，256 槽改 65536 槽，降低多习惯提醒 id 碰撞概率

@@ -65,6 +65,7 @@ import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.u707t.tomatosprout.domain.Frequency
+import com.u707t.tomatosprout.domain.ReminderSchedule
 import com.u707t.tomatosprout.domain.TaskStatus
 import com.u707t.tomatosprout.domain.TaskType
 import com.u707t.tomatosprout.ui.components.BackBar
@@ -79,6 +80,7 @@ import com.u707t.tomatosprout.ui.theme.readableContentColor
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.Locale
 
 private val iconChoices = listOf("🌱", "📚", "💧", "🏃", "🧘", "🍅", "✏️", "🎸", "🌙", "🧹", "💊", "🥗")
@@ -435,6 +437,18 @@ fun HabitEditScreen(
                                 ).show()
                             }) { Text(state.reminderTime) }
                         }
+                        // 与保存时使用的 weekdaysMask 保持一致，显示真正会响的下一时刻
+                        val reminderMask = when (state.frequency) {
+                            Frequency.WEEKLY -> state.weekdaysMask
+                            Frequency.WEEKDAYS -> 0b0011111
+                            else -> 0b1111111
+                        }
+                        Text(
+                            ReminderSchedule.nextLabel(state.reminderTime, reminderMask, ZonedDateTime.now()),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(bottom = Space.xs),
+                        )
                     }
                 }
             }
