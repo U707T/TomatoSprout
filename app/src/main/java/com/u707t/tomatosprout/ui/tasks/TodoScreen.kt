@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.selectable
@@ -95,9 +96,11 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.u707t.tomatosprout.R
+import com.u707t.tomatosprout.domain.ReminderSchedule
 import com.u707t.tomatosprout.domain.Task
 import com.u707t.tomatosprout.domain.TaskStatus
 import com.u707t.tomatosprout.domain.TaskType
+import com.u707t.tomatosprout.notify.FocusActionReceiver
 import com.u707t.tomatosprout.ui.components.ConfirmDialog
 import com.u707t.tomatosprout.ui.components.AppBottomSheet
 import com.u707t.tomatosprout.ui.components.EmptyState
@@ -118,10 +121,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
 private val weekdayNames = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 private val reminderPresets = listOf("08:00", "12:00", "18:00", "20:00", "22:00")
+/** 从提醒通知进入后高亮目标的时长。 */
+private const val HIGHLIGHT_MS = 2_200L
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -135,10 +141,15 @@ fun TodoScreen(
     simpleMode: Boolean = false,
     onSimpleModeChange: (Boolean) -> Unit = {},
     focusMinutes: Int = 25,
+    onOpenFocus: () -> Unit = {},
+    /** 从提醒通知「task:xxx」进入时要定位并高亮的任务。 */
+    highlightTaskId: String? = null,
+    onHighlightConsumed: () -> Unit = {},
     viewModel: TodoViewModel = hiltViewModel(),
     quickAddViewModel: QuickAddViewModel = hiltViewModel(),
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
+    val focusOngoing by viewModel.focusOngoing.collectAsStateWithLifecycle()
     val addState by quickAddViewModel.state.collectAsStateWithLifecycle()
     val sort by viewModel.sort.collectAsStateWithLifecycle()
     val hideDone by viewModel.hideDone.collectAsStateWithLifecycle()
@@ -164,10 +175,13 @@ fun TodoScreen(
     var undoBar by remember { mutableStateOf<UndoBarState?>(null) }
     var reminderTask by remember { mutableStateOf<Task?>(null) }
     var reminderTime by remember { mutableStateOf<String?>(null) }
+    var reminderMask by remember { mutableStateOf(0b1111111) }
     val context = LocalContext.current
 
     LaunchedEffect(reminderTask?.id) {
-        reminderTime = reminderTask?.let { viewModel.reminderTime(it.id) }
+        val rule = reminderTask?.let { viewModel.reminderRule(it.id) }
+        reminderTime = rule?.timeOfDay
+        reminderMask = rule?.weekdaysMask ?: 0b1111111
     }
 
     LaunchedEffect(Unit) {
@@ -201,6 +215,25 @@ fun TodoScreen(
     val totalFocusMinutes = cards.sumOf { it.todayFocusMinutes }
     val totalPomos = cards.sumOf { it.todayPomoCount }
     val completion = if (cards.isEmpty()) 0f else doneCount.toFloat() / cards.size
+
+    // 提醒通知点击「task:xxx」进来：先切回「全部 / 显示已完成」并清空搜索，再滚动定位并短暂高亮。
+    val listState = rememberLazyListState()
+    LaunchedEffect(highlightTaskId, visible, searchOpen, hideDone, focusOngoing != null) {
+        val target = highlightTaskId ?: return@LaunchedEffect
+        if (cards.none { it.task.id == target }) return@LaunchedEffect
+        if (visible.none { it.task.id == target }) {
+            filterIndex = TaskFilter.ALL.ordinal
+            query = ""
+            if (hideDone) viewModel.setHideDone(false)
+            return@LaunchedEffect
+        }
+        // 概览 + 筛选条，外加可能出现的搜索框 / 进行中专注条
+        val headerCount = 2 + (if (searchOpen) 1 else 0) + (if (focusOngoing != null) 1 else 0)
+        val index = visible.indexOfFirst { it.task.id == target }
+        runCatching { listState.animateScrollToItem(headerCount + index) }
+        delay(HIGHLIGHT_MS)
+        onHighlightConsumed()
+    }
 
     fun counts(f: TaskFilter): Int = when (f) {
         TaskFilter.ALL -> cards.size
@@ -432,6 +465,7 @@ fun TodoScreen(
 
             else -> LazyColumn(
                 Modifier.fillMaxSize().padding(padding),
+                state = listState,
                 contentPadding = PaddingValues(start = Space.lg, end = Space.lg, bottom = 140.dp),
                 verticalArrangement = Arrangement.spacedBy(Space.sm),
             ) {
@@ -461,6 +495,23 @@ fun TodoScreen(
                             onStartFreeFocus()
                         },
                     )
+                }
+                focusOngoing?.let { ongoing ->
+                    item(key = "focus-ongoing") {
+                        FocusOngoingBar(
+                            state = ongoing,
+                            taskTitle = ongoing.taskId
+                                ?.let { id -> cards.firstOrNull { it.task.id == id }?.task?.title }
+                                ?: "自由专注",
+                            onOpen = {
+                                feedback?.tap()
+                                onOpenFocus()
+                            },
+                            // 首页不直接改计时：暂停/结束都转发给通知同款的广播链路
+                            onToggle = { FocusActionReceiver.dispatch(context, FocusActionReceiver.ACTION_TOGGLE) },
+                            onStop = { FocusActionReceiver.dispatch(context, FocusActionReceiver.ACTION_STOP) },
+                        )
+                    }
                 }
                 item(key = "filters") {
                     Row(
@@ -554,6 +605,7 @@ fun TodoScreen(
                             card = card,
                             simple = simpleMode,
                             today = today,
+                            highlighted = card.task.id == highlightTaskId,
                             modifier = Modifier.animateItem(),
                             onOpen = { onEditTask(card.task.id) },
                             onLongPress = { viewModel.showQuickActions(card.task.id) },
@@ -689,6 +741,21 @@ fun TodoScreen(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.height(Space.xxs))
+            // 「下次提醒」与真实排期同源：排期规则一变这行就跟着变
+            Text(
+                if (reminderTime != null) {
+                    ReminderSchedule.nextLabel(
+                        timeOfDay = reminderTime ?: "20:00",
+                        weekdaysMask = reminderMask,
+                        now = ZonedDateTime.now(),
+                    )
+                } else {
+                    "设置后按每天这个时间提醒"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
             Spacer(Modifier.height(Space.sm))
             Row(
                 Modifier.horizontalScroll(rememberScrollState()),
@@ -819,6 +886,12 @@ fun TodoScreen(
             onStats = {
                 viewModel.dismissQuickActions()
                 onOpenStats(quick.taskId)
+            },
+            onSetTimerMode = { mode ->
+                ui.cards.firstOrNull { it.task.id == quick.taskId }?.task?.let { viewModel.setTimerMode(it, mode) }
+            },
+            onSetMinutes = { minutes ->
+                ui.cards.firstOrNull { it.task.id == quick.taskId }?.task?.let { viewModel.setFocusMinutes(it, minutes) }
             },
         )
     }

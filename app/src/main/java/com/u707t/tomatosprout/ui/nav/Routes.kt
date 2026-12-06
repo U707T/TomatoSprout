@@ -52,6 +52,9 @@ data object WebDavRoute
 data object SyncLogsRoute
 
 @Serializable
+data object DataHealthRoute
+
+@Serializable
 data object WishlistRoute
 
 @Serializable

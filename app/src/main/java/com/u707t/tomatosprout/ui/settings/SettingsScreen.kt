@@ -80,6 +80,7 @@ fun SettingsScreen(
     onOpenWishlist: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenDataHealth: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -297,6 +298,12 @@ fun SettingsScreen(
                         title = "导入备份",
                         subtitle = "字段校验后再写入，冲突保留本地版本",
                         onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    )
+                    GroupDivider()
+                    SettingRow(
+                        title = "数据体检",
+                        subtitle = "只读扫描异常记录，逐项确认后清理",
+                        onClick = onOpenDataHealth,
                     )
                     GroupDivider()
                     SettingRow(

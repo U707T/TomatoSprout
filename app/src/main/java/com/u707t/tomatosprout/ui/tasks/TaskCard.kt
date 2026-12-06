@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,6 +77,8 @@ internal fun SwipeableTaskCard(
     onSwipeCheck: () -> Unit,
     onSwipeDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    /** 从提醒通知定位进来的目标卡片：短暂描边高亮。 */
+    highlighted: Boolean = false,
 ) {
     // 计时任务右滑不启动专注：起计时必须是一次明确的点击
     val checkEnabled = card.isCountBased || card.isDone
@@ -92,7 +95,13 @@ internal fun SwipeableTaskCard(
     )
     SwipeToDismissBox(
         state = state,
-        modifier = modifier,
+        modifier = modifier.then(
+            if (highlighted) {
+                Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(Radii.md))
+            } else {
+                Modifier
+            },
+        ),
         enableDismissFromStartToEnd = checkEnabled,
         enableDismissFromEndToStart = true,
         backgroundContent = {

@@ -45,6 +45,20 @@ data class QuickActionUiState(
     val canMoveDown: Boolean,
     val countBased: Boolean = false,
     val isDone: Boolean = false,
+    /** 快捷面板里的「计时方式 / 专注时长」，与编辑页写的是同一组 Task 字段。 */
+    val timerMode: String = "countdown",
+    val focusMinutes: Int = 25,
+)
+
+/** 首页「进行中专注」条：只读快照，操作转发给 FocusActionReceiver。 */
+data class FocusOngoingUi(
+    val taskId: String?,
+    val phaseLabel: String,
+    val timeLabel: String,
+    val active: Boolean,
+    val paused: Boolean,
+    val awaitingSettle: Boolean,
+    val isBreak: Boolean,
 )
 
 data class TodoUiState(

@@ -39,6 +39,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +70,7 @@ import com.u707t.tomatosprout.ui.feedback.LocalFeedback
 import com.u707t.tomatosprout.ui.focus.FocusTimerScreen
 import com.u707t.tomatosprout.ui.history.HistoryScreen
 import com.u707t.tomatosprout.ui.settings.AboutScreen
+import com.u707t.tomatosprout.ui.settings.DataHealthScreen
 import com.u707t.tomatosprout.ui.settings.SettingsScreen
 import com.u707t.tomatosprout.ui.settings.SyncLogsScreen
 import com.u707t.tomatosprout.ui.settings.WebDavScreen
@@ -84,6 +88,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import javax.inject.Inject
+
+/** 启动导航协议：`task:<taskId>` 定位到任务卡片；`focus` 打开专注页。 */
+private const val NAV_TASK_PREFIX = "task:"
 
 @HiltViewModel
 class AppViewModel @Inject constructor(
@@ -119,6 +126,8 @@ fun TomatoApp(
         val isTab = destination?.let {
             it.hasRoute<TodoRoute>() || it.hasRoute<StatsRoute>() || it.hasRoute<SettingsRoute>()
         } ?: true
+        // 提醒通知「task:xxx」进入：任务页滚动定位并短暂高亮该卡片
+        var highlightTaskId by remember { mutableStateOf<String?>(null) }
 
         fun goTab(route: Any) {
             nav.navigate(route) {
@@ -131,6 +140,11 @@ fun TomatoApp(
         LaunchedEffect(initialNav) {
             if (initialNav == "focus") {
                 nav.navigate(FocusRoute()) { launchSingleTop = true }
+                onNavConsumed()
+            } else if (initialNav?.startsWith(NAV_TASK_PREFIX) == true) {
+                // 与 EXTRA_NAVIGATE 共用一套协议，不新增第二套
+                highlightTaskId = initialNav.removePrefix(NAV_TASK_PREFIX).takeIf { it.isNotBlank() }
+                goTab(TodoRoute)
                 onNavConsumed()
             }
         }
@@ -172,6 +186,9 @@ fun TomatoApp(
                         simpleMode = settings.simpleMode,
                         onSimpleModeChange = viewModel::setSimple,
                         focusMinutes = settings.defaultFocusMinutes,
+                        onOpenFocus = { nav.navigate(FocusRoute()) { launchSingleTop = true } },
+                        highlightTaskId = highlightTaskId,
+                        onHighlightConsumed = { highlightTaskId = null },
                         onStartFreeFocus = {
                             nav.navigate(
                                 FocusRoute(
@@ -198,6 +215,7 @@ fun TomatoApp(
                         onOpenWishlist = { nav.navigate(WishlistRoute) },
                         onOpenHistory = { nav.navigate(HistoryRoute()) },
                         onOpenAbout = { nav.navigate(AboutRoute) },
+                        onOpenDataHealth = { nav.navigate(DataHealthRoute) },
                     )
                 }
                 composable<HistoryRoute>(
@@ -266,6 +284,18 @@ fun TomatoApp(
                 },
             ) {
                     SyncLogsScreen(onBack = { nav.popBackStack() })
+                }
+                composable<DataHealthRoute>(
+                enterTransition = {
+                    fadeIn(tween(200)) + slideInHorizontally(tween(220)) { it / 14 }
+                },
+                exitTransition = { fadeOut(tween(150)) },
+                popEnterTransition = { fadeIn(tween(200)) },
+                popExitTransition = {
+                    fadeOut(tween(150)) + slideOutHorizontally(tween(200)) { it / 14 }
+                },
+            ) {
+                    DataHealthScreen(onBack = { nav.popBackStack() })
                 }
                 composable<WishlistRoute>(
                 enterTransition = {

@@ -3,10 +3,12 @@ package com.u707t.tomatosprout.ui.tasks
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.u707t.tomatosprout.data.focus.FocusSnapshotRepository
 import com.u707t.tomatosprout.domain.CheckInResult
 import com.u707t.tomatosprout.domain.CheckInUseCase
 import com.u707t.tomatosprout.domain.ReminderRepository
 import com.u707t.tomatosprout.domain.ReminderRule
+import com.u707t.tomatosprout.domain.ReminderSchedule
 import com.u707t.tomatosprout.domain.SettingsRepository
 import com.u707t.tomatosprout.domain.StatsUseCase
 import com.u707t.tomatosprout.domain.SubTaskRepository
@@ -14,6 +16,8 @@ import com.u707t.tomatosprout.domain.Task
 import com.u707t.tomatosprout.domain.TaskStatus
 import com.u707t.tomatosprout.domain.TaskType
 import com.u707t.tomatosprout.domain.TaskUseCase
+import com.u707t.tomatosprout.domain.TimerEngine
+import com.u707t.tomatosprout.domain.TimerPhase
 import com.u707t.tomatosprout.domain.attributedLocalDate
 import com.u707t.tomatosprout.notify.ReminderScheduler
 import com.u707t.tomatosprout.ui.focus.FocusEventBus
@@ -35,6 +39,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.UUID
 import javax.inject.Inject
 import kotlin.math.max
@@ -52,6 +57,7 @@ class TodoViewModel @Inject constructor(
     private val reminderScheduler: ReminderScheduler,
     private val settingsRepo: SettingsRepository,
     private val savedStateHandle: SavedStateHandle,
+    private val focusSnapshots: FocusSnapshotRepository,
     focusEvents: FocusEventBus,
 ) : ViewModel() {
     private val quickId = MutableStateFlow<String?>(null)
@@ -114,6 +120,11 @@ class TodoViewModel @Inject constructor(
             }
         }
     }
+
+    /** 首页「进行中专注」条：独立 flow，避免每秒 tick 重算整张任务列表。 */
+    val focusOngoing: StateFlow<FocusOngoingUi?> = focusSnapshots.observe()
+        .map { focusOngoingUi(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val ui: StateFlow<TodoUiState> = combine(
         useCase.observeAll(),
@@ -206,6 +217,8 @@ class TodoViewModel @Inject constructor(
                     canMoveDown = selectedIndex >= 0 && selectedIndex < cards.lastIndex,
                     countBased = it.isCountBased,
                     isDone = it.isDone,
+                    timerMode = it.task.timerMode,
+                    focusMinutes = it.task.focusMinutes,
                 )
             },
         )
@@ -215,6 +228,46 @@ class TodoViewModel @Inject constructor(
 
     fun refresh() {
         refreshTick.update { it + 1 }
+    }
+
+    /** 把只读快照转成首页那一行的展示数据；时间为 null 时首页不显示。 */
+    private fun focusOngoingUi(snapshot: FocusSnapshotRepository.Snapshot?): FocusOngoingUi? {
+        if (snapshot == null) return null
+        val paused = snapshot.phase == TimerPhase.PAUSED
+        val phaseLabel = when {
+            snapshot.awaitingSettle -> "专注已结束"
+            paused && snapshot.isBreak -> "休息已暂停"
+            paused -> "已暂停"
+            snapshot.isBreak -> "休息中"
+            else -> "专注中"
+        }
+        val seconds = if (snapshot.isCountdown) snapshot.remainingSeconds else snapshot.elapsedSeconds
+        return FocusOngoingUi(
+            taskId = snapshot.taskId,
+            phaseLabel = phaseLabel,
+            timeLabel = TimerEngine.formatClock(seconds),
+            active = snapshot.active,
+            paused = paused,
+            awaitingSettle = snapshot.awaitingSettle,
+            isBreak = snapshot.isBreak,
+        )
+    }
+
+    /** 快捷面板改计时方式：只改任务字段，不碰正在进行的这一轮计时。 */
+    fun setTimerMode(task: Task, mode: String) {
+        if (mode !in setOf("countdown", "countup") || task.timerMode == mode) return
+        viewModelScope.launch {
+            useCase.updateTask(task.copy(timerMode = mode, updatedAt = System.currentTimeMillis()))
+        }
+    }
+
+    /** 快捷面板改专注时长：与编辑页同一范围（5–180 分钟），立即写回任务。 */
+    fun setFocusMinutes(task: Task, minutes: Int) {
+        val target = minutes.coerceIn(5, 180)
+        if (task.focusMinutes == target) return
+        viewModelScope.launch {
+            useCase.updateTask(task.copy(focusMinutes = target, updatedAt = System.currentTimeMillis()))
+        }
     }
 
     fun showQuickActions(taskId: String) {
@@ -275,9 +328,9 @@ class TodoViewModel @Inject constructor(
         viewModelScope.launch { useCase.moveTask(taskId, delta, System.currentTimeMillis()) }
     }
 
-    /** 快捷面板「提醒」用：读当前任务的提醒时间，没有就返回 null。 */
-    suspend fun reminderTime(taskId: String): String? =
-        reminders.forTask(taskId)?.takeIf { it.enabled && it.deletedAt == null }?.timeOfDay
+    /** 快捷面板「提醒」用：读当前任务的提醒规则，没有就返回 null。 */
+    suspend fun reminderRule(taskId: String): ReminderRule? =
+        reminders.forTask(taskId)?.takeIf { it.enabled && it.deletedAt == null }
 
     /**
      * 直接设置 / 关闭提醒，不必进编辑页。
@@ -310,7 +363,9 @@ class TodoViewModel @Inject constructor(
             )
             reminderScheduler.cancel(saved.id)
             reminderScheduler.schedule(saved)
-            messages.emit("提醒已设为 $timeOfDay")
+            // 设完直接告诉用户「会不会响、什么时候响」；与真实排期同一份规则
+            val next = ReminderSchedule.nextLabel(saved.timeOfDay, saved.weekdaysMask, ZonedDateTime.now())
+            messages.emit("提醒已设为 $timeOfDay；$next")
         }
     }
 

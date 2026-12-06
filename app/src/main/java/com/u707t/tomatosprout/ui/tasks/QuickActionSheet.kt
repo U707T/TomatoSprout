@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.u707t.tomatosprout.ui.components.AppBottomSheet
+import com.u707t.tomatosprout.ui.components.FilterPill
 import com.u707t.tomatosprout.ui.components.Metric
 import com.u707t.tomatosprout.ui.components.SectionCaption
 import com.u707t.tomatosprout.ui.feedback.LocalFeedback
@@ -51,6 +52,9 @@ fun QuickActionSheet(
     onDelete: () -> Unit,
     onHistory: () -> Unit,
     onStats: () -> Unit,
+    /** 计时方式 / 专注时长直接写 Task 字段，与编辑页保持一致。 */
+    onSetTimerMode: (String) -> Unit,
+    onSetMinutes: (Int) -> Unit,
 ) {
     val accent = runCatching { Color(state.color.toInt()) }.getOrDefault(MaterialTheme.colorScheme.primary)
     val feedback = LocalFeedback.current
@@ -111,6 +115,38 @@ fun QuickActionSheet(
         Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
             ActionTile("提醒", Modifier.weight(1f), onReminder)
             ActionTile("换色", Modifier.weight(1f), onChangeColor)
+        }
+
+        // 计时任务：不改「正在进行的这一轮」，只改下次开始的计时方式与时长
+        if (!state.countBased) {
+            Spacer(Modifier.height(Space.lg))
+            SectionCaption("计时方式")
+            Spacer(Modifier.height(Space.sm))
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                FilterPill(
+                    text = "倒计时",
+                    selected = state.timerMode != "countup",
+                    onClick = { onSetTimerMode("countdown") },
+                )
+                FilterPill(
+                    text = "正向计时",
+                    selected = state.timerMode == "countup",
+                    onClick = { onSetTimerMode("countup") },
+                )
+            }
+            Spacer(Modifier.height(Space.md))
+            SectionCaption("专注时长")
+            Spacer(Modifier.height(Space.sm))
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                // 25 / 45 / 60 是常用值；自定义时长（如 30）作为额外 chip 一并展示
+                (listOf(25, 45, 60) + state.focusMinutes).distinct().sorted().forEach { value ->
+                    FilterPill(
+                        text = "${value}分钟",
+                        selected = value == state.focusMinutes,
+                        onClick = { onSetMinutes(value) },
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(Space.xl))
