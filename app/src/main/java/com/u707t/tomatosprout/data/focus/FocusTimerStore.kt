@@ -191,8 +191,10 @@ object FocusTimerStore {
     fun revision(context: Context): Int =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_REVISION, 0)
 
-    fun clear(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    /** @param durable 开机结算后使用：进程随时可能被回收，必须同步落盘避免重复结算。 */
+    fun clear(context: Context, durable: Boolean = false) {
+        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear()
+        if (durable) editor.commit() else editor.apply()
     }
 
     private fun bootCount(context: Context): Int =

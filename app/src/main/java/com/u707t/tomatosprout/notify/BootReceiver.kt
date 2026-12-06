@@ -3,19 +3,48 @@ package com.u707t.tomatosprout.notify
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import androidx.core.app.NotificationManagerCompat
+import com.u707t.tomatosprout.data.focus.FocusTimerStore
+import com.u707t.tomatosprout.domain.AppClock
+import com.u707t.tomatosprout.domain.AppSettings
+import com.u707t.tomatosprout.domain.FocusEndReason
+import com.u707t.tomatosprout.domain.FocusSessionUseCase
+import com.u707t.tomatosprout.domain.FocusSettlementInput
+import com.u707t.tomatosprout.domain.SettingsRepository
+import com.u707t.tomatosprout.domain.Task
+import com.u707t.tomatosprout.domain.TaskRepository
+import com.u707t.tomatosprout.domain.TimerEngine
+import com.u707t.tomatosprout.domain.TimerMode
+import com.u707t.tomatosprout.domain.TimerPhase
+import com.u707t.tomatosprout.domain.TimerState
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import kotlin.math.max
 
-/** 开机 / 应用更新 / 时区时间变化后重排提醒；不使用任何后台常驻服务。 */
+/**
+ * 开机 / 应用更新 / 时区时间变化后重排提醒，并恢复上一次的专注计时。
+ *
+ * v1.15.4：
+ * - 只对 `BOOT_COMPLETED` 撤掉实时活动通知。以前时区/时间/日期变化也会撤，
+ *   每天午夜 `DATE_CHANGED` 一来，后台专注的通知就从通知栏消失（计时还在走）。
+ * - 重启不再静默丢弃计时快照：已经到点的倒计时按完成结算（否则这次番茄永久消失），
+ *   没到点的重新落盘并重发通知 / 重排兜底闹钟。
+ */
 @AndroidEntryPoint
 class BootReceiver : BroadcastReceiver() {
     @Inject lateinit var scheduler: ReminderScheduler
     @Inject lateinit var channels: NotificationChannels
+    @Inject lateinit var settings: SettingsRepository
+    @Inject lateinit var tasks: TaskRepository
+    @Inject lateinit var focusUseCase: FocusSessionUseCase
+    @Inject lateinit var fallback: FocusFallbackScheduler
+    @Inject lateinit var live: FocusLiveController
+    @Inject lateinit var clock: AppClock
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
@@ -27,16 +56,122 @@ class BootReceiver : BroadcastReceiver() {
             action != Intent.ACTION_TIME_CHANGED &&
             action != Intent.ACTION_DATE_CHANGED
         ) return
+        val boot = action == Intent.ACTION_BOOT_COMPLETED
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 channels.ensureCreated()
-                // 重启后单调时钟归零，上一轮实时活动通知已失效
-                NotificationManagerCompat.from(context).cancel(NotificationIds.FOCUS_LIVE)
+                if (boot) {
+                    // 重启后单调时钟归零，上一轮实时活动通知已失效 —— 只有重启才需要撤
+                    NotificationManagerCompat.from(context).cancel(NotificationIds.FOCUS_LIVE)
+                    runCatching { recoverFocus() }
+                }
                 scheduler.rescheduleAll()
             } finally {
                 pending.finish()
             }
+        }
+    }
+
+    /**
+     * 重启后的专注恢复。
+     *
+     * - 通知里按过「结束」但没回 App：保留待结算标记，换一条静态提示，回到 App 时结算；
+     * - 倒计时在重启期间已经到点：直接按完成结算（复用 FocusSessionUseCase，endedAt 取计划结束时刻）；
+     * - 其余情况：重新落盘、重发实时活动、重排兜底闹钟，用户一打开就能继续看到进度。
+     */
+    private suspend fun recoverFocus() {
+        val stored = FocusTimerStore.load(context) ?: return
+        val state = stored.state
+        val config = runCatching { settings.current() }.getOrDefault(AppSettings())
+        val task = stored.taskId?.let { id -> runCatching { tasks.task(id) }.getOrNull() }
+        val title = when {
+            state.isBreak -> "休息一下"
+            task != null && task.deletedAt == null -> task.title
+            else -> "自由专注"
+        }
+        if (stored.pendingStop != null) {
+            // 不吞掉这次专注：只把快照标记刷新到本次开机，等 App 打开时按命令时刻结算
+            FocusTimerStore.refreshRecoveryStamp(context)
+            fallback.cancel()
+            live.notifyStopped(title = title, isBreak = state.isBreak)
+            return
+        }
+        val plannedEnd = TimerEngine.plannedEndEpoch(state)
+        if (stored.rebooted && plannedEnd != null && state.phase == TimerPhase.RUNNING &&
+            plannedEnd <= clock.nowMillis()
+        ) {
+            // 计划结束时刻已经在重启期间过去：这次番茄确实是完成的，别等用户想起 App。
+            // 休息不写 FocusSession（否则会凭空多出一条「番茄」记录），只清快照并提示。
+            if (state.isBreak) {
+                FocusTimerStore.clear(context, durable = true)
+                if (config.notificationsEnabled && config.liveActivityEnabled) {
+                    live.notifyCompleted(
+                        title = "休息一下",
+                        minutes = max(1, state.plannedSeconds / 60),
+                        isBreak = true,
+                    )
+                }
+            } else {
+                settleCompletedAtBoot(state, task, config)
+            }
+            return
+        }
+        // durable=true：开机恢复后进程随时可能被系统回收，必须同步落盘再 finish()
+        FocusTimerStore.save(context, state, stored.taskId, durable = true)
+        if (state.phase == TimerPhase.RUNNING && state.mode == TimerMode.COUNTDOWN) {
+            fallback.schedule(
+                taskTitle = title,
+                triggerAtMillis = System.currentTimeMillis() + state.remainingMillis(SystemClock.elapsedRealtime()) + 60_000L,
+                isBreak = state.isBreak,
+            )
+        } else {
+            fallback.cancel()
+        }
+        if (config.notificationsEnabled) {
+            live.update(
+                state = state,
+                nowMono = SystemClock.elapsedRealtime(),
+                title = title,
+                richSurface = config.liveActivityEnabled,
+                forceFocus = config.forceFocusNotification,
+                firstFrame = true,
+            )
+        }
+    }
+
+    private suspend fun settleCompletedAtBoot(
+        state: TimerState,
+        task: Task?,
+        config: AppSettings,
+    ) {
+        val plannedEnd = TimerEngine.plannedEndEpoch(state) ?: return
+        val endedAt = plannedEnd.coerceAtMost(clock.nowMillis()).coerceAtLeast(state.startedAtEpoch)
+        runCatching {
+            focusUseCase.settle(
+                FocusSettlementInput(
+                    task = task?.takeIf { it.deletedAt == null },
+                    mode = "pomodoro",
+                    plannedSeconds = state.plannedSeconds,
+                    actualSeconds = state.plannedSeconds,
+                    startedAt = state.startedAtEpoch,
+                    endedAt = endedAt,
+                    interruptionCount = state.interruptionCount,
+                    strict = state.strict,
+                    midnightMode = config.midnightShift,
+                    ignoreShortFocus = config.ignoreShortFocus,
+                    reason = FocusEndReason.COUNTDOWN_FINISHED,
+                ),
+            )
+        }
+        FocusTimerStore.clear(context, durable = true)
+        if (config.notificationsEnabled && config.liveActivityEnabled) {
+            val title = task?.takeIf { it.deletedAt == null }?.title ?: "自由专注"
+            live.notifyCompleted(
+                title = title,
+                minutes = max(1, state.plannedSeconds / 60),
+                isBreak = state.isBreak,
+            )
         }
     }
 }
