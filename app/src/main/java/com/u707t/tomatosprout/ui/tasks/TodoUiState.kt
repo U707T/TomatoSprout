@@ -9,7 +9,10 @@ import java.time.LocalDate
 data class TodoCardUi(
     val task: Task,
     val timerLabel: String,
+    /** 今日完成的专注次数（含正计时；用于快捷面板「今日 N 次」）。 */
     val todayFocusCount: Int,
+    /** 今日完成的番茄数：只数倒计时番茄，与 Stats.kt 的 totalPomos / 徽章口径一致。 */
+    val todayPomoCount: Int = 0,
     val todayFocusMinutes: Int,
     val totalFocusCount: Int,
     val totalFocusSeconds: Long,

@@ -215,7 +215,7 @@ internal fun TaskCard(
                 else -> add("${task.focusMinutes} 分钟")
             }
             if (card.isHabit && card.streak > 0) add("连续 ${card.streak} 天")
-            if (card.isTimed && card.todayFocusCount > 0) add("今日 ${card.todayFocusCount} 个番茄")
+            if (card.isTimed && card.todayPomoCount > 0) add("今日 ${card.todayPomoCount} 个番茄")
             if (done) add("已完成")
         }.joinToString(" · ")
     }

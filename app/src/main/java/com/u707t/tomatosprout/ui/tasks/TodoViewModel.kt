@@ -167,6 +167,8 @@ class TodoViewModel @Inject constructor(
                     else -> "倒计时 · ${task.focusMinutes} 分钟"
                 },
                 todayFocusCount = todayCompleted.size,
+                // 「番茄」只数倒计时完成（自由专注的正计时只算专注时长），与统计页同一口径
+                todayPomoCount = todayCompleted.count { it.mode == "pomodoro" },
                 todayFocusMinutes = todayCompleted.sumOf { it.actualSeconds } / 60,
                 totalFocusCount = completedSessions.size,
                 totalFocusSeconds = completedSessions.sumOf { it.actualSeconds.toLong() },

@@ -199,7 +199,7 @@ fun TodoScreen(
 
     val doneCount = cards.count { it.isDone || it.checkedToday }
     val totalFocusMinutes = cards.sumOf { it.todayFocusMinutes }
-    val totalPomos = cards.sumOf { it.todayFocusCount }
+    val totalPomos = cards.sumOf { it.todayPomoCount }
     val completion = if (cards.isEmpty()) 0f else doneCount.toFloat() / cards.size
 
     fun counts(f: TaskFilter): Int = when (f) {
