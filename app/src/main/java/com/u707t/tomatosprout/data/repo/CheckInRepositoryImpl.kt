@@ -69,7 +69,16 @@ class CheckInRepositoryImpl @Inject constructor(
                 val mergedCount = if (bothActive) max(local.count, entity.count) else local.count
                 when {
                     entity.updatedAt > local.updatedAt -> {
-                        toUpsert += if (bothActive) entity.copy(count = mergedCount) else entity
+                        // 同一 id 的较新远端行也不能清掉本机手写心得/心情
+                        toUpsert += if (bothActive) {
+                            entity.copy(
+                                count = mergedCount,
+                                note = CheckInMergePolicy.note(local.note, entity.note),
+                                mood = CheckInMergePolicy.mood(local.mood, entity.mood),
+                            )
+                        } else {
+                            entity
+                        }
                         updated++
                     }
                     // 远端时间更早但 count 更高（例如另一台设备先打卡、本机后写备注）：
@@ -86,8 +95,20 @@ class CheckInRepositoryImpl @Inject constructor(
             if (sameKey != null) {
                 val newer = if (entity.updatedAt > sameKey.updatedAt) entity else sameKey
                 val bothActive = sameKey.deletedAt == null && entity.deletedAt == null
-                val mergedCount = if (bothActive) max(sameKey.count, entity.count) else newer.count
-                toUpsert += newer.copy(id = sameKey.id, count = mergedCount)
+                val mergedCount = CheckInMergePolicy.count(
+                    localCount = sameKey.count,
+                    remoteCount = entity.count,
+                    bothActive = bothActive,
+                    newerCount = newer.count,
+                )
+                // 保留本地 id / createdAt / 手写心得；远端较新但没有备注时不能清空本机备注
+                toUpsert += newer.copy(
+                    id = sameKey.id,
+                    createdAt = sameKey.createdAt,
+                    count = mergedCount,
+                    note = CheckInMergePolicy.note(sameKey.note, entity.note),
+                    mood = CheckInMergePolicy.mood(sameKey.mood, entity.mood),
+                )
                 updated++
             } else {
                 // 远端文件若自带重复日期（手工改过的备份），只保留第一条，避免撞唯一索引
