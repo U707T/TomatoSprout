@@ -131,7 +131,12 @@ object FocusTimerStore {
             .apply()
     }
 
-    fun load(context: Context): Stored? {
+    /**
+     * @param purgeInvalid 发现「单调时钟比快照还小」这类不可信状态时是否顺手清掉快照。
+     *   首页的只读轮询（[FocusSnapshotRepository]）传 false：那条路径按约定不许写盘，
+     *   而且每秒重读一次，没必要每次都可能触发清理。真正会写盘的调用方保持默认 true。
+     */
+    fun load(context: Context, purgeInvalid: Boolean = true): Stored? {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val nowMono = SystemClock.elapsedRealtime()
         val nowEpoch = System.currentTimeMillis()
@@ -171,7 +176,7 @@ object FocusTimerStore {
         if (!rebooted) {
             val running = state.runningSince
             if (running != null && running > nowMono + 5_000) {
-                clear(context)
+                if (purgeInvalid) clear(context)
                 return null
             }
         }

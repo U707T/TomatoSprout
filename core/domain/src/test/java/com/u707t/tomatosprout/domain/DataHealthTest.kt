@@ -27,12 +27,13 @@ class DataHealthTest {
         date: LocalDate,
         isMakeup: Boolean = false,
         deletedAt: Long? = null,
+        createdAt: Long = 0L,
     ) = CheckIn(
         id = id,
         taskId = taskId,
         date = date,
         isMakeup = isMakeup,
-        createdAt = 0L,
+        createdAt = createdAt,
         deletedAt = deletedAt,
     )
 
@@ -91,16 +92,55 @@ class DataHealthTest {
             today = today,
             tasks = listOf(task("t1")),
             checkIns = listOf(
-                check("c1", "t1", today),
-                check("c2", "t1", today, isMakeup = true),
-                check("c3", "t1", today),
+                check("c1", "t1", today, createdAt = 100L),
+                check("c3", "t1", today, createdAt = 300L),
             ),
             sessions = emptyList(),
             zone = zone,
         )
         val duplicates = report.of(HealthIssueKind.DUPLICATE_CHECK_IN)
-        assertEquals(2, duplicates.size)
+        assertEquals(1, duplicates.size)
+        // 保留创建最早的那条（最接近原始记录），把后来的重复项列出来
         assertTrue(duplicates.none { it.id == "c1" })
+        assertEquals("c3", duplicates.single().id)
+    }
+
+    @Test
+    fun `normal and makeup check-in on the same day is a legal pair`() {
+        // 唯一索引是 (taskId, checkDate, isMakeup)：同一天「普通 + 补卡」各一条完全合法，
+        // 不能报成重复（否则用户会照提示删掉一条真实记录）。
+        val report = DataHealthScanner.scan(
+            today = today,
+            tasks = listOf(task("t1")),
+            checkIns = listOf(
+                check("c1", "t1", today),
+                check("c2", "t1", today, isMakeup = true),
+            ),
+            sessions = emptyList(),
+            zone = zone,
+        )
+        assertTrue(
+            report.of(HealthIssueKind.DUPLICATE_CHECK_IN).isEmpty(),
+            report.issues.toString(),
+        )
+    }
+
+    @Test
+    fun `duplicate rank follows createdAt not input order`() {
+        // DAO 按 createdAt DESC 返回：输入顺序是「新 → 旧」，保留的仍必须是最早那条。
+        val report = DataHealthScanner.scan(
+            today = today,
+            tasks = listOf(task("t1")),
+            checkIns = listOf(
+                check("newer", "t1", today, createdAt = 900L),
+                check("oldest", "t1", today, createdAt = 100L),
+                check("middle", "t1", today, createdAt = 500L),
+            ),
+            sessions = emptyList(),
+            zone = zone,
+        )
+        val duplicates = report.of(HealthIssueKind.DUPLICATE_CHECK_IN).map { it.id }.toSet()
+        assertEquals(setOf("newer", "middle"), duplicates)
     }
 
     @Test

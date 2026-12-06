@@ -151,9 +151,14 @@ object DataHealthScanner {
                 }
             }
 
-            // 唯一索引允许同任务同一天各有一条普通打卡与一条补卡；再多就是历史脏数据
-            activeChecks.groupBy { it.taskId to it.date }.forEach { (_, group) ->
-                group.drop(1).forEach { extra ->
+            // 唯一索引允许同任务同一天各有一条普通打卡与一条补卡；再多就是历史脏数据。
+            // 分组键必须带上 isMakeup：只按 (taskId, date) 分组会把「普通 + 补卡」这种
+            // 合法组合误报成重复，而且 drop(1) 在 DAO 的 createdAt DESC 顺序下会保留
+            // 较新的那条、把较早的合法记录列为可删。
+            activeChecks.groupBy { Triple(it.taskId, it.date, it.isMakeup) }.forEach { (_, group) ->
+                // 同键多条才是脏数据：保留创建最早的一条（最接近原始记录），其余列为可删。
+                val ordered = group.sortedBy { it.createdAt }
+                ordered.drop(1).forEach { extra ->
                     add(
                         HealthIssue(
                             kind = HealthIssueKind.DUPLICATE_CHECK_IN,
@@ -161,7 +166,7 @@ object DataHealthScanner {
                             id = extra.id,
                             taskId = extra.taskId,
                             title = TaskDisplay.title(taskById[extra.taskId], fallback = "习惯"),
-                            detail = "${extra.date} 已有多条打卡",
+                            detail = "${extra.date} 已有多条打卡${if (extra.isMakeup) "（补卡）" else ""}",
                             deletable = true,
                         ),
                     )

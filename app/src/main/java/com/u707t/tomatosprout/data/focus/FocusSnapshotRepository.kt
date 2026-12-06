@@ -51,8 +51,11 @@ class FocusSnapshotRepository @Inject constructor(
     }.flowOn(Dispatchers.IO).distinctUntilChanged()
 
     private fun read(): Snapshot? {
-        // 快照损坏 / 已清空时 load 返回 null，首页不显示条
-        val stored = runCatching { FocusTimerStore.load(context) }.getOrNull() ?: return null
+        // 快照损坏 / 已清空时 load 返回 null，首页不显示条。
+        // purgeInvalid=false：这里是**只读**轮询（每秒一次），不能因为一次异常读数就写盘清快照，
+        // 否则「首页开着」本身就会变成有副作用的操作。
+        val stored = runCatching { FocusTimerStore.load(context, purgeInvalid = false) }
+            .getOrNull() ?: return null
         val nowMono = SystemClock.elapsedRealtime()
         val state = stored.state
         return Snapshot(

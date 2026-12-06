@@ -93,6 +93,38 @@ class TimerCommandTest {
     }
 
     @Test
+    fun `a second stop on an early-finished snapshot must not become a finish`() {
+        // 首页专注条的「结束」按钮在 1 Hz 轮询刷新前双击：第一下是提前结束，
+        // 第二下落在已经是 FINISHED 的待结算快照上。第二下绝不能再报 reachedEnd，
+        // 否则这次「提前中断」会被结算成「完成番茄 + 自动打卡」。
+        val running = TimerEngine.start(TimerMode.COUNTDOWN, 25 * 60, t0, wall)
+        val first = TimerEngine.applyCommand(running, TimerCommand.STOP, t0 + 10 * 60_000)
+        assertFalse(first.reachedEnd)
+        assertEquals(TimerPhase.FINISHED, first.state.phase)
+
+        val second = TimerEngine.applyCommand(first.state, TimerCommand.STOP, t0 + 10 * 60_000 + 500)
+        assertEquals(CommandEffect.STOPPED, second.effect)
+        assertFalse(second.reachedEnd)
+        // 时长也不能被第二次命令改写
+        assertEquals(first.state.accumulatedMillis, second.state.accumulatedMillis)
+    }
+
+    @Test
+    fun `toggle and extend on an early-finished snapshot are ignored`() {
+        val running = TimerEngine.start(TimerMode.COUNTDOWN, 25 * 60, t0, wall)
+        val stopped = TimerEngine.applyCommand(running, TimerCommand.STOP, t0 + 10 * 60_000)
+        val toggle = TimerEngine.applyCommand(stopped.state, TimerCommand.TOGGLE_PAUSE, t0 + 10 * 60_000 + 500)
+        assertEquals(CommandEffect.IGNORED, toggle.effect)
+        assertFalse(toggle.reachedEnd)
+        val extend = TimerEngine.applyCommand(stopped.state, TimerCommand.EXTEND, t0 + 10 * 60_000 + 500)
+        assertEquals(CommandEffect.IGNORED, extend.effect)
+        assertFalse(extend.reachedEnd)
+        // 已结束的番茄不能被 +5 复活
+        assertEquals(25 * 60, extend.state.plannedSeconds)
+        assertEquals(TimerPhase.FINISHED, extend.state.phase)
+    }
+
+    @Test
     fun `strict mode refuses the pause command without changing state`() {
         val state = TimerEngine.start(TimerMode.COUNTDOWN, 25 * 60, t0, wall, strict = true)
         val outcome = TimerEngine.applyCommand(state, TimerCommand.TOGGLE_PAUSE, t0 + 10_000)

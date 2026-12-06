@@ -150,15 +150,23 @@ object TimerEngine {
     ): CommandOutcome {
         // 先补一次 tick：倒计时可能在命令到达前已经归零，此时任何命令都要先结算而不是改计划时长
         val ticked = tick(state, nowMono)
-        val ended = ticked.phase == TimerPhase.FINISHED
+        // 只有「本次命令让倒计时从未完成变成完成」才算 reachedEnd。
+        //
+        // 已经是 FINISHED 的快照（用户提前按了结束、留下待结算标记）再收一次命令时，
+        // 不能翻成 reachedEnd=true：否则首页专注条在 1 Hz 轮询刷新前的窗口里双击
+        // 「结束」，就会把一次「提前中断」记成「完成番茄 + 自动打卡」。
+        val reachedEndNow =
+            state.phase != TimerPhase.FINISHED && ticked.phase == TimerPhase.FINISHED
+        val alreadyFinished = state.phase == TimerPhase.FINISHED
         return when (command) {
             TimerCommand.STOP -> CommandOutcome(
                 state = stop(ticked, nowMono),
                 effect = CommandEffect.STOPPED,
-                reachedEnd = ended,
+                reachedEnd = reachedEndNow,
             )
             TimerCommand.TOGGLE_PAUSE -> when {
-                ended -> CommandOutcome(ticked, CommandEffect.STOPPED, reachedEnd = true)
+                reachedEndNow -> CommandOutcome(ticked, CommandEffect.STOPPED, reachedEnd = true)
+                alreadyFinished -> CommandOutcome(ticked, CommandEffect.IGNORED)
                 else -> when (val result = togglePause(ticked, nowMono)) {
                     is PauseResult.Ok -> CommandOutcome(
                         state = result.state,
@@ -172,7 +180,8 @@ object TimerEngine {
                 }
             }
             TimerCommand.EXTEND -> when {
-                ended -> CommandOutcome(ticked, CommandEffect.STOPPED, reachedEnd = true)
+                reachedEndNow -> CommandOutcome(ticked, CommandEffect.STOPPED, reachedEnd = true)
+                alreadyFinished -> CommandOutcome(state, CommandEffect.IGNORED)
                 else -> {
                     val extended = extend(ticked, extendSeconds)
                     if (extended == ticked) {
