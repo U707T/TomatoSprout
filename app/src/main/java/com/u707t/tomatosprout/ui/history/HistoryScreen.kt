@@ -76,6 +76,9 @@ fun HistoryScreen(
     var noteRecord by remember { mutableStateOf<HistoryRecordUi?>(null) }
     var noteText by remember { mutableStateOf("") }
     var showMakeup by remember { mutableStateOf(false) }
+    /** 待确认删除的记录 / 待确认补卡的习惯：都是破坏性或不可逆操作的二次确认。 */
+    var deletingRecord by remember { mutableStateOf<HistoryRecordUi?>(null) }
+    var makeupConfirm by remember { mutableStateOf<HistoryHabitUi?>(null) }
 
     LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(ui.error) { ui.error?.let { snackbar.showSnackbar(it) } }
@@ -163,10 +166,9 @@ fun HistoryScreen(
                     TimelineRecordCard(
                         record = record,
                         onClick = {
-                            if (!record.taskDeleted) {
-                                noteRecord = record
-                                noteText = record.note.orEmpty()
-                            }
+                            // 任务已删除也允许打开：记录本身还能写心得 / 删除
+                            noteRecord = record
+                            noteText = record.note.orEmpty()
                         },
                     )
                 }
@@ -220,8 +222,67 @@ fun HistoryScreen(
                 shape = RoundedCornerShape(Radii.sm),
                 modifier = Modifier.fillMaxWidth().height(50.dp),
             ) { Text("保存心得") }
+            TextButton(
+                onClick = {
+                    feedback?.reject()
+                    deletingRecord = record
+                    noteRecord = null
+                },
+                modifier = Modifier.fillMaxWidth().height(44.dp),
+            ) { Text("删除这条记录", color = MaterialTheme.colorScheme.error) }
             Spacer(Modifier.height(Space.sm))
         }
+    }
+
+    deletingRecord?.let { record ->
+        AlertDialog(
+            onDismissRequest = { deletingRecord = null },
+            title = { Text("删除这条记录？") },
+            text = {
+                Text(
+                    if (record.kind == "focus") {
+                        "这条专注记录会从统计与番茄数里移除；任务本身、当天的打卡记录都不受影响。"
+                    } else {
+                        "这次打卡会从历史与连续天数里移除；补卡 / 自动打卡产生的记录也可以这样删。"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    feedback?.confirm()
+                    viewModel.deleteRecord(record)
+                    deletingRecord = null
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingRecord = null }) { Text("取消") }
+            },
+        )
+    }
+
+    makeupConfirm?.let { habit ->
+        AlertDialog(
+            onDismissRequest = { makeupConfirm = null },
+            title = { Text("确认补卡？") },
+            text = {
+                Text(
+                    "给「${habit.title}」补 ${ui.selectedDate.monthValue} 月 ${ui.selectedDate.dayOfMonth} 日 的打卡。" +
+                        "补卡会计入连续天数；误操作可在时间轴里删除这条记录。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    feedback?.confirm()
+                    viewModel.makeup(habit.taskId)
+                    makeupConfirm = null
+                }) { Text("补卡") }
+            },
+            dismissButton = {
+                TextButton(onClick = { makeupConfirm = null }) { Text("取消") }
+            },
+        )
     }
 
     if (showMakeup) {
@@ -243,8 +304,9 @@ fun HistoryScreen(
                             key(habit.taskId) {
                                 TextButton(
                                     onClick = {
-                                        feedback?.confirm()
-                                        viewModel.makeup(habit.taskId)
+                                        feedback?.tap()
+                                        // 补卡会直接写库并计入连续天数：先二次确认，避免误触
+                                        makeupConfirm = habit
                                         showMakeup = false
                                     },
                                     modifier = Modifier.fillMaxWidth(),
@@ -424,7 +486,7 @@ private fun TimelineRecordCard(record: HistoryRecordUi, onClick: () -> Unit) {
             modifier = Modifier
                 .weight(1f)
                 .padding(bottom = 8.dp)
-                .then(if (record.taskDeleted) Modifier else Modifier.clickable(onClick = onClick)),
+                .clickable(onClick = onClick),
             shape = RoundedCornerShape(Radii.sm),
             color = MaterialTheme.colorScheme.surface,
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -474,7 +536,7 @@ private fun TimelineRecordCard(record: HistoryRecordUi, onClick: () -> Unit) {
                 }
                 Text(
                     when {
-                        record.note.isNullOrBlank() && record.taskDeleted -> "历史记录只读"
+                        record.note.isNullOrBlank() && record.taskDeleted -> "任务已删除 · 点击写心得或删除"
                         record.note.isNullOrBlank() -> "点击填写心得…"
                         else -> (record.mood?.let { moodEmoji(it) + " " } ?: "") + record.note
                     },

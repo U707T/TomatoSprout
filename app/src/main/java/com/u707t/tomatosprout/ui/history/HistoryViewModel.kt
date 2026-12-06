@@ -4,6 +4,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.u707t.tomatosprout.domain.AppClock
+import com.u707t.tomatosprout.domain.BadgeRefresher
+import com.u707t.tomatosprout.domain.CheckInRepository
 import com.u707t.tomatosprout.domain.CheckInResult
 import com.u707t.tomatosprout.domain.CheckInUseCase
 import com.u707t.tomatosprout.domain.FocusRepository
@@ -12,6 +14,7 @@ import com.u707t.tomatosprout.domain.InterruptReason
 import com.u707t.tomatosprout.domain.StatsData
 import com.u707t.tomatosprout.domain.StatsUseCase
 import com.u707t.tomatosprout.domain.TaskDisplay
+import com.u707t.tomatosprout.domain.TaskRepository
 import com.u707t.tomatosprout.domain.attributedLocalDate
 import com.u707t.tomatosprout.domain.today
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -78,7 +81,10 @@ data class HistoryUiState(
 class HistoryViewModel @Inject constructor(
     private val stats: StatsUseCase,
     private val checkIn: CheckInUseCase,
+    private val checkIns: CheckInRepository,
     private val focusRepo: FocusRepository,
+    private val tasks: TaskRepository,
+    private val badges: BadgeRefresher,
     private val clock: AppClock,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
@@ -226,10 +232,7 @@ class HistoryViewModel @Inject constructor(
     }
 
     fun saveNote(record: HistoryRecordUi, note: String) {
-        if (record.taskDeleted) {
-            viewModelScope.launch { messages.emit("任务已删除，历史记录只读") }
-            return
-        }
+        // 记录本身与任务解耦：任务被删除后仍然允许补写心得（原实现把这类记录设成只读）
         viewModelScope.launch {
             runCatching {
                 if (record.kind == "focus") {
@@ -239,6 +242,29 @@ class HistoryViewModel @Inject constructor(
                 }
             }.onSuccess { messages.emit("心得已保存") }
                 .onFailure { messages.emit(it.message ?: "保存失败") }
+        }
+    }
+
+    /**
+     * 删除一条历史记录（软删除，可跨设备传播）。
+     *
+     * 误补卡、错误时长 / 假完成的专注以前只能「清除所有数据」，这是最基本的纠错回路。
+     * 专注记录删除后重算任务实际番茄数并刷新徽章，统计页/首页会随 Room Flow 自动回退。
+     */
+    fun deleteRecord(record: HistoryRecordUi) {
+        viewModelScope.launch {
+            runCatching {
+                val now = clock.nowMillis()
+                if (record.kind == "focus") {
+                    focusRepo.softDelete(record.id, now)
+                    // 任务卡的实际番茄数由 FocusSession 账本推导，删记录后必须重算
+                    tasks.recountCompletedPomos()
+                } else {
+                    checkIns.softDelete(record.id, now)
+                }
+                runCatching { badges.refresh() }
+            }.onSuccess { messages.emit("已删除这条记录，相关统计已回退") }
+                .onFailure { messages.emit(it.message ?: "删除失败，请稍后重试") }
         }
     }
 
