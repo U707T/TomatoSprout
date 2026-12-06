@@ -27,6 +27,11 @@ data class SettingsDto(
     val strictMode: Boolean = false,
     val countUpMode: Boolean = false,
     val midnightShift: Boolean = true,
+    /**
+     * 这份设置最后一次被用户改动的墙钟时刻。
+     * 旧版本快照没有该字段（默认 0），按「不知道新旧」处理，不覆盖本机设置。
+     */
+    val updatedAt: Long = 0L,
 )
 
 /** 同步与备份共用同一份快照格式；schemaVersion 用于导入校验。 */

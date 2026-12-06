@@ -93,6 +93,7 @@ fun AppSettings.toDto() = SettingsDto(
     strictMode = strictMode,
     countUpMode = countUpMode,
     midnightShift = midnightShift,
+    updatedAt = settingsUpdatedAt,
 )
 
 @Singleton
@@ -154,8 +155,9 @@ class SyncEngine @Inject constructor(
             val files = client.list(config, root)
                 .filter { !it.isDirectory && it.name.endsWith(".json") && it.name.startsWith("tomatosprout-") }
             val manifests = syncDao.manifests().associateBy { it.fileName }
+            // 设置不按「文件导出的时刻」选，而是按设置自身最后被改动的时刻选：
+            // 否则一份刚导出、但设置很旧的文件会覆盖本机刚改过的设置。
             var latestSettings: SettingsDto? = null
-            var latestExportedAt = 0L
 
             files.filter { it.name != ownFileName(local.deviceId) }.forEach { file ->
                 val previous = manifests[file.name]
@@ -172,8 +174,7 @@ class SyncEngine @Inject constructor(
                 val hash = semanticHash(snapshot)
                 if (previous?.contentHash == hash) return@forEach
                 snapshot.settings?.let { remoteSettings ->
-                    if (snapshot.exportedAt > latestExportedAt) {
-                        latestExportedAt = snapshot.exportedAt
+                    if (remoteSettings.updatedAt > (latestSettings?.updatedAt ?: 0L)) {
                         latestSettings = remoteSettings
                     }
                 }
@@ -196,9 +197,13 @@ class SyncEngine @Inject constructor(
                 totalConflicts += report.conflicts
             }
 
-            // 设置也参与同步：仅采用下载文件中较新的一份，凭据类字段始终留在本机
-            if (latestSettings != null && latestExportedAt > lastSync) {
-                applySettings(latestSettings!!)
+            // 设置也参与同步：只有远端设置「确实比本机的新」才应用，凭据类字段始终留在本机。
+            // 旧版本快照没有 updatedAt（=0），因此不会覆盖本机设置。
+            val localSettingsNow = runCatching { settings.current() }.getOrDefault(local)
+            latestSettings?.let { remoteSettings ->
+                if (MergePolicy.settingsNewer(remoteSettings.updatedAt, localSettingsNow.settingsUpdatedAt)) {
+                    applySettings(remoteSettings)
+                }
             }
 
             // 合并后按专注记录重算番茄账本，避免各设备 +1 后互相覆盖造成漂移

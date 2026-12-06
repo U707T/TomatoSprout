@@ -48,10 +48,34 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun update(transform: (AppSettings) -> AppSettings) {
         store.edit { prefs ->
-            val next = transform(prefs.toSettings())
-            prefs.write(next)
+            val current = prefs.toSettings()
+            val next = transform(current)
+            // 只有「参与 WebDAV 同步的设置」变化才推进 settingsUpdatedAt：
+            // lastSyncedAt（每轮同步都变）、deviceId（首次生成）、仅本机的排序/主题色等
+            // 都不能算用户改设置，否则本机会被误判成「刚刚改过」而拒绝远端设置。
+            val syncableChanged = next.syncableSignature() != current.syncableSignature()
+            prefs.write(
+                if (syncableChanged) next.copy(settingsUpdatedAt = System.currentTimeMillis()) else next,
+            )
         }
     }
+
+    /** 与 SettingsDto 同步字段保持一致；改这里时要同步改 [com.u707t.tomatosprout.sync.SettingsDto]。 */
+    private fun AppSettings.syncableSignature(): String = listOf(
+        themeMode.name,
+        simpleMode,
+        notificationsEnabled,
+        dndEnabled,
+        dndStart,
+        dndEnd,
+        defaultFocusMinutes,
+        defaultBreakMinutes,
+        longBreakMinutes,
+        ignoreShortFocus,
+        strictMode,
+        countUpMode,
+        midnightShift,
+    ).joinToString("|")
 
     override suspend fun saveWebDavPassword(password: String) = secrets.put(KEY_PASSWORD, password)
     override suspend fun webDavPassword(): String? = secrets.get(KEY_PASSWORD)
@@ -82,6 +106,7 @@ class SettingsRepositoryImpl @Inject constructor(
         webDavPath = this[K_PATH] ?: "/tomatosprout",
         deviceId = this[K_DEVICE] ?: "",
         lastSyncedAt = this[K_LAST_SYNC],
+        settingsUpdatedAt = this[K_SETTINGS_UPDATED] ?: 0L,
     )
 
     private fun androidx.datastore.preferences.core.MutablePreferences.write(s: AppSettings) {
@@ -109,6 +134,7 @@ class SettingsRepositoryImpl @Inject constructor(
         this[K_PATH] = s.webDavPath
         this[K_DEVICE] = s.deviceId
         s.lastSyncedAt?.let { this[K_LAST_SYNC] = it }
+        if (s.settingsUpdatedAt > 0L) this[K_SETTINGS_UPDATED] = s.settingsUpdatedAt
     }
 
     private companion object {
@@ -136,6 +162,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val K_PATH = stringPreferencesKey("webdav_path")
         val K_DEVICE = stringPreferencesKey("device_id")
         val K_LAST_SYNC = longPreferencesKey("last_sync")
+        val K_SETTINGS_UPDATED = longPreferencesKey("settings_updated_at")
         const val KEY_PASSWORD = "webdav_password"
     }
 }

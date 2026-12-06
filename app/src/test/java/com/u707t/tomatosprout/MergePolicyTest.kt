@@ -50,6 +50,15 @@ class MergePolicyTest {
     }
 
     @Test
+    fun `remote settings override only when genuinely newer`() {
+        assertTrue(MergePolicy.settingsNewer(remoteUpdatedAt = 2_000L, localUpdatedAt = 1_000L))
+        assertFalse(MergePolicy.settingsNewer(remoteUpdatedAt = 1_000L, localUpdatedAt = 2_000L))
+        // 旧快照没有时间戳：不覆盖本机
+        assertFalse(MergePolicy.settingsNewer(remoteUpdatedAt = 0L, localUpdatedAt = 1_000L))
+        assertFalse(MergePolicy.settingsNewer(remoteUpdatedAt = 0L, localUpdatedAt = 0L))
+    }
+
+    @Test
     fun `clock skew window keeps edits near the sync boundary`() {
         val lastSync = 10_000_000L
         val justBefore = lastSync - MergePolicy.CLOCK_SKEW_MS + 1_000L

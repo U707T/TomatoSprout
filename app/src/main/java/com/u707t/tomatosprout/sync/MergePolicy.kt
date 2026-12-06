@@ -34,6 +34,14 @@ object MergePolicy {
     }
 
     /**
+     * 设置是否应该被远端覆盖。
+     *
+     * 旧版本快照没有时间戳（0）：不覆盖本机，避免升级后第一次同步把用户刚改的设置回滚。
+     */
+    fun settingsNewer(remoteUpdatedAt: Long, localUpdatedAt: Long): Boolean =
+        remoteUpdatedAt > 0L && remoteUpdatedAt > localUpdatedAt
+
+    /**
      * 规则保护名单：只包含「合并前就存在、且本地改过」的任务。
      *
      * 关键点：必须在插入远端新任务之前计算。否则远端新建的任务因为

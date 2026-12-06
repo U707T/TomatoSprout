@@ -190,6 +190,14 @@ data class AppSettings(
     val webDavPath: String = "/tomatosprout",
     val deviceId: String = "",
     val lastSyncedAt: Long? = null,
+    /**
+     * 本机「可同步设置」最后一次被用户改动的时刻（墙钟毫秒）。
+     *
+     * WebDAV 同步靠它决定是否接受远端设置：没有这个时间戳时，只要远端文件
+     * `exportedAt` 比上次同步晚，就会把远端旧设置整块覆盖本机刚改的设置。
+     * 0 = 旧版本数据（从未记录过），不参与覆盖比较。
+     */
+    val settingsUpdatedAt: Long = 0L,
 )
 
 /** 可在 JVM 测试中替换的时钟；Domain 层不依赖 Android。 */
