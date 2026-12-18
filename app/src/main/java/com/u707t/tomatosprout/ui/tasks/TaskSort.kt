@@ -25,7 +25,7 @@ fun sortCards(cards: List<TodoCardUi>, mode: TaskSort): List<TodoCardUi> = when 
     TaskSort.MANUAL -> cards
     TaskSort.PRIORITY -> cards.sortedWith(
         compareBy(
-            { it.isDone },
+            { isTaskCompleteToday(it) },
             { it.task.priority },
             { it.task.dueAt ?: Long.MAX_VALUE },
             { it.task.sortOrder },
@@ -34,7 +34,7 @@ fun sortCards(cards: List<TodoCardUi>, mode: TaskSort): List<TodoCardUi> = when 
     )
     TaskSort.DUE -> cards.sortedWith(
         compareBy(
-            { it.isDone },
+            { isTaskCompleteToday(it) },
             { it.task.dueAt ?: Long.MAX_VALUE },
             { it.task.priority },
             { it.task.sortOrder },
@@ -42,7 +42,7 @@ fun sortCards(cards: List<TodoCardUi>, mode: TaskSort): List<TodoCardUi> = when 
     )
     TaskSort.FOCUS -> cards.sortedWith(
         compareBy(
-            { it.isDone },
+            { isTaskCompleteToday(it) },
             { -it.todayFocusMinutes },
             { -it.todayCheckInCount },
             { it.task.sortOrder },

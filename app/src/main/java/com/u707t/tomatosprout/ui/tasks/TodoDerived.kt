@@ -14,7 +14,8 @@ enum class TaskFilter(val label: String) {
     HABIT("习惯"),
     TODO("待办"),
     GOAL("目标"),
-    POMODORO("番茄"),
+    /** 不是第四种任务类型：跨类型展示所有倒计时 / 正计时任务。 */
+    TIMED("计时"),
 }
 
 /**
@@ -42,18 +43,22 @@ fun dueInfo(
     }
 }
 
+fun matchesTaskFilter(card: TodoCardUi, filter: TaskFilter): Boolean = when (filter) {
+    TaskFilter.ALL -> true
+    TaskFilter.HABIT -> card.task.type == TaskType.HABIT
+    TaskFilter.TODO -> card.task.type == TaskType.TODO
+    TaskFilter.GOAL -> card.task.type == TaskType.GOAL
+    // 新建时番茄钟已改成待办的一种计时方式，旧 TaskType.POMODORO 数据也仍然算计时任务。
+    TaskFilter.TIMED -> card.isTimed
+}
+
 /** 分类 + 「隐藏已完成」的纯函数筛选，方便单测。 */
 fun filterCards(
     cards: List<TodoCardUi>,
     filter: TaskFilter,
     hideDone: Boolean,
 ): List<TodoCardUi> {
-    val typed = when (filter) {
-        TaskFilter.ALL -> cards
-        TaskFilter.HABIT -> cards.filter { it.task.type == TaskType.HABIT }
-        TaskFilter.TODO -> cards.filter { it.task.type == TaskType.TODO }
-        TaskFilter.GOAL -> cards.filter { it.task.type == TaskType.GOAL }
-        TaskFilter.POMODORO -> cards.filter { it.task.type == TaskType.POMODORO }
-    }
-    return if (hideDone) typed.filterNot { it.isDone } else typed
+    val typed = cards.filter { matchesTaskFilter(it, filter) }
+    // 「已完成」不只有手动标记：按次习惯达到目标、TODO 打卡后也属于这一组。
+    return if (hideDone) typed.filterNot(::isTaskCompleteToday) else typed
 }

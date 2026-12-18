@@ -73,6 +73,7 @@ class FocusTimerViewModel @Inject constructor(
     private val startTaskId: String? = savedStateHandle.get<String>("taskId")
     private val startTimerMode: String? = savedStateHandle.get<String>("timerMode")
     private val startMinutes: Int? = savedStateHandle.get<Int>("minutes")
+    private val requestStopOnOpen: Boolean = savedStateHandle.get<Boolean>("requestStop") ?: false
 
     private val activeTasks = MutableStateFlow<List<Task>>(emptyList())
     private val selectedTask = MutableStateFlow<String?>(null)
@@ -100,6 +101,7 @@ class FocusTimerViewModel @Inject constructor(
         onError = { error.value = it },
     )
 
+    /** 弹窗打开时计时是否原本就在跑；原本是用户主动暂停的，取消后不能再自己跑起来。 */
     private var dialogFrozen = false
     private var restored = false
     /** 开始这一轮时锁定的任务：即使中途被删除 / 改名，结算仍能正确归属。 */
@@ -185,6 +187,7 @@ class FocusTimerViewModel @Inject constructor(
             }
             activeTasks.value = runCatching { tasks.observeActiveTasks().first() }.getOrDefault(emptyList())
             restoreOrStart()
+            if (requestStopOnOpen) requestStop()
         }
         viewModelScope.launch {
             tasks.observeActiveTasks().collect { list -> activeTasks.value = list }
@@ -421,8 +424,8 @@ class FocusTimerViewModel @Inject constructor(
                     settle(FocusEndReason.MANUAL_STOP)
                 } else {
                     // 冻结计时，避免用户停留在弹窗时继续累计
+                    dialogFrozen = state.phase == TimerPhase.RUNNING
                     controller.freezeForDialog()
-                    dialogFrozen = true
                     recordPrompt.value = RecordPrompt(
                         taskId = selectedTask.value,
                         taskTitle = currentTask()?.title,
@@ -440,8 +443,8 @@ class FocusTimerViewModel @Inject constructor(
                     elapsed >= state.plannedSeconds -> settle(FocusEndReason.COUNTDOWN_FINISHED)
                     elapsed < 30 && settings.value.ignoreShortFocus -> settle(FocusEndReason.MANUAL_STOP)
                     else -> {
+                        dialogFrozen = state.phase == TimerPhase.RUNNING
                         controller.freezeForDialog()
-                        dialogFrozen = true
                         stopConfirm.value = StopConfirm(
                             actualSeconds = elapsed,
                             plannedSeconds = state.plannedSeconds,
@@ -480,13 +483,28 @@ class FocusTimerViewModel @Inject constructor(
     /** 正计时结束：用户确认记录。 */
     fun confirmRecord() {
         recordPrompt.value = null
+        dialogFrozen = false
         settle(FocusEndReason.COUNTUP_FINISHED)
     }
 
     /** 正计时结束：用户选择不记录。 */
     fun discardRecord() {
         recordPrompt.value = null
+        dialogFrozen = false
         settle(FocusEndReason.DISCARDED)
+    }
+
+    /**
+     * 正计时结束提示：关闭弹窗不等于「不记录」。
+     *
+     * 按返回 / 点外部只恢复弹窗前的状态（原本在跑就继续，原本暂停就保持暂停），
+     * 真正丢弃必须明确点「不记录」。
+     */
+    fun cancelRecordPrompt() {
+        recordPrompt.value = null
+        if (!dialogFrozen) return
+        dialogFrozen = false
+        controller.resumeFromDialog()
     }
 
     fun dismissSummary() {

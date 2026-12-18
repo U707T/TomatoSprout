@@ -186,7 +186,9 @@ fun TomatoApp(
                         simpleMode = settings.simpleMode,
                         onSimpleModeChange = viewModel::setSimple,
                         focusMinutes = settings.defaultFocusMinutes,
-                        onOpenFocus = { nav.navigate(FocusRoute()) { launchSingleTop = true } },
+                        onOpenFocus = { requestStop ->
+                            nav.navigate(FocusRoute(requestStop = requestStop)) { launchSingleTop = true }
+                        },
                         highlightTaskId = highlightTaskId,
                         onHighlightConsumed = { highlightTaskId = null },
                         onStartFreeFocus = {
@@ -327,7 +329,7 @@ fun TomatoApp(
                 BottomBar(
                     modifier = Modifier.align(Alignment.BottomCenter),
                     items = listOf(
-                        BottomTab("任务", Icons.Default.Home, destination?.hasRoute<TodoRoute>() == true) { goTab(TodoRoute) },
+                        BottomTab("待办", Icons.Default.Home, destination?.hasRoute<TodoRoute>() == true) { goTab(TodoRoute) },
                         BottomTab("统计", Icons.Default.DateRange, destination?.hasRoute<StatsRoute>() == true) { goTab(StatsRoute()) },
                         BottomTab("我的", Icons.Default.Settings, destination?.hasRoute<SettingsRoute>() == true) { goTab(SettingsRoute) },
                     ),

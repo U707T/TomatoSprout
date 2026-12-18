@@ -24,6 +24,8 @@ data class TodoCardUi(
     val todayCheckInCount: Int = 0,
     val habitTarget: Int = 1,
     val streak: Int = 0,
+    /** 习惯今天是否在排期内；不在排期时首页应显示「休息日」而不是可点的打卡。 */
+    val scheduledToday: Boolean = true,
 ) {
     val isHabit: Boolean get() = task.type == TaskType.HABIT
     val isDone: Boolean get() = task.status == TaskStatus.DONE

@@ -89,9 +89,9 @@ fun FocusTopBar(
 }
 
 /**
- * 底部工具条：亮度 / 声音 / 开始暂停 / 重置 / 停止。
- * 五个等距线性图标，没有实心底、没有文字标签——和参考图一致，
- * 功能说明交给 TalkBack（contentDescription）而不是常驻文字。
+ * 底部工具条：亮度 / 声音 / 开始暂停 / 放弃 / 停止。
+ * 保留等距线性图标，但每个按钮常驻短标签：尤其是「放弃（直接丢弃）」与
+ * 「停止（先确认，再记录中断）」不能只靠两个相近的轮廓区分。
  */
 @Composable
 fun FocusBottomControls(
@@ -105,8 +105,13 @@ fun FocusBottomControls(
     onReset: () -> Unit,
     onStop: () -> Unit,
 ) {
+    val primaryLabel = when {
+        !timerActive -> "开始"
+        paused -> "继续"
+        else -> "暂停"
+    }
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(64.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(68.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -116,22 +121,25 @@ fun FocusBottomControls(
             onClick = onToggleBrightness,
             tint = Ink.copy(alpha = 0.86f),
             iconSize = 22.dp,
+            label = "亮度",
         )
-        AudioGlyphButton(onClick = onToggleAudio)
+        AudioGlyphButton(onClick = onToggleAudio, label = "声音")
         GlyphButton(
             glyph = if (timerActive && !paused) FocusGlyph.PAUSE else FocusGlyph.PLAY,
-            description = if (timerActive && !paused) "暂停" else "开始",
+            description = primaryLabel,
             onClick = onStartOrPause,
             enabled = canPause,
             iconSize = 30.dp,
+            label = primaryLabel,
         )
         GlyphButton(
             glyph = FocusGlyph.RESET,
-            description = "重置",
+            description = "放弃当前计时",
             onClick = onReset,
             enabled = canStop,
             tint = Ink.copy(alpha = 0.86f),
             iconSize = 24.dp,
+            label = "放弃",
         )
         GlyphButton(
             glyph = FocusGlyph.STOP,
@@ -140,18 +148,19 @@ fun FocusBottomControls(
             enabled = canStop,
             tint = Ink.copy(alpha = 0.86f),
             iconSize = 24.dp,
+            label = "停止",
         )
     }
 }
 
 /** 音符下面带一个小箭头，提示「点开还有声音可选」。 */
 @Composable
-private fun AudioGlyphButton(onClick: () -> Unit) {
+private fun AudioGlyphButton(onClick: () -> Unit, label: String) {
     val interaction = remember { MutableInteractionSource() }
     Column(
         Modifier
             .size(56.dp)
-            .semantics { contentDescription = "白噪音" }
+            .semantics { contentDescription = label }
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -163,6 +172,14 @@ private fun AudioGlyphButton(onClick: () -> Unit) {
             tint = Ink.copy(alpha = 0.45f),
             modifier = Modifier.size(9.dp),
             strokeWidth = 1.4.dp,
+        )
+        Spacer(Modifier.height(1.dp))
+        Text(
+            label,
+            color = Ink.copy(alpha = 0.78f),
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            maxLines = 1,
         )
     }
 }

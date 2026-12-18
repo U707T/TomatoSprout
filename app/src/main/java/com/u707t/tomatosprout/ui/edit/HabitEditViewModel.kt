@@ -80,12 +80,11 @@ class HabitEditViewModel @Inject constructor(
     /** 打开页面时的快照，用来判断有没有未保存的修改。 */
     private var baseline: EditState? = null
 
+    // 子任务也属于表单草稿：顶部返回 / 系统返回的「放弃修改」必须能一起撤销。
     private fun snapshot(state: EditState) = state.copy(
         loading = false,
         saving = false,
         error = null,
-        // 已存在任务的子任务是即时落库的，不算「未保存」；新任务的子任务还是草稿，要算
-        subtasks = if (state.isNew) state.subtasks else emptyList(),
     )
 
     /** 有未保存修改时，返回要先问一句。 */
@@ -161,8 +160,10 @@ class HabitEditViewModel @Inject constructor(
 
     fun setType(type: TaskType) = edit { state ->
         val defaultTimer = when (type) {
+            // 新建待办默认就是一条 25 分钟番茄钟待办；类型不再单列「番茄」。
+            TaskType.TODO -> "countdown"
             TaskType.POMODORO -> "countdown"
-            TaskType.HABIT, TaskType.GOAL, TaskType.TODO -> "none"
+            TaskType.HABIT, TaskType.GOAL -> "none"
         }
         state.copy(
             type = type,
@@ -262,7 +263,19 @@ class HabitEditViewModel @Inject constructor(
             } else null
             val savedReminder = runCatching {
                 val saved = useCase.save(task, habit, goal, reminder)
-                // 新建任务时先暂存子任务，主任务落库后再写入
+                // 子任务在编辑页里只改内存草稿，点保存时再统一落库。
+                // 不按当前类型过滤：用户可能先改子任务再切换类型，不能静默丢掉刚才的修改。
+                val previous = baseline?.subtasks.orEmpty().associateBy { it.id }
+                // 1) 删除：原来有、当前草稿里已经没有。
+                previous.values
+                    .filter { old -> old.parentTaskId.isNotBlank() && current.subtasks.none { it.id == old.id } }
+                    .forEach { old -> useCase.deleteSubtask(old) }
+                // 2) 勾选 / 取消：只写有变化的已有子任务。
+                current.subtasks.filter { it.parentTaskId.isNotBlank() }.forEach { item ->
+                    val old = previous[item.id]
+                    if (old != null && old.done != item.done) useCase.setSubtaskDone(item, item.done)
+                }
+                // 3) 新增：草稿的 parentTaskId 为空，保存拿到真实 id 后再写入。
                 current.subtasks.filter { it.parentTaskId.isBlank() }.forEach { draft ->
                     val created = useCase.addSubtask(id, draft.title, now)
                     if (draft.done) useCase.setSubtaskDone(created, true)
@@ -297,46 +310,27 @@ class HabitEditViewModel @Inject constructor(
     fun addSubtask(title: String) {
         if (title.isBlank()) return
         val current = _state.value
-        val parent = current.taskId
-        if (parent == null) {
-            val draft = SubTask(
-                id = UUID.randomUUID().toString(),
-                parentTaskId = "",
-                title = title.trim(),
-                sortOrder = current.subtasks.size,
-                createdAt = System.currentTimeMillis(),
-            )
-            edit { it.copy(subtasks = it.subtasks + draft) }
-            return
-        }
-        viewModelScope.launch {
-            useCase.addSubtask(parent, title, System.currentTimeMillis())
-            val children = useCase.subtasks(parent)
-            edit { it.copy(subtasks = children) }
-        }
+        val draft = SubTask(
+            id = UUID.randomUUID().toString(),
+            parentTaskId = "",
+            title = title.trim(),
+            sortOrder = (current.subtasks.maxOfOrNull { it.sortOrder } ?: -1) + 1,
+            createdAt = System.currentTimeMillis(),
+        )
+        edit { it.copy(subtasks = it.subtasks + draft) }
     }
 
     fun toggleSubtask(subTask: SubTask) {
-        if (subTask.parentTaskId.isBlank()) {
-            edit { state -> state.copy(subtasks = state.subtasks.map { if (it.id == subTask.id) it.copy(done = !it.done) else it }) }
-            return
-        }
-        viewModelScope.launch {
-            useCase.setSubtaskDone(subTask, !subTask.done)
-            val children = useCase.subtasks(subTask.parentTaskId)
-            edit { it.copy(subtasks = children) }
+        edit { state ->
+            state.copy(
+                subtasks = state.subtasks.map {
+                    if (it.id == subTask.id) it.copy(done = !it.done) else it
+                },
+            )
         }
     }
 
     fun deleteSubtask(subTask: SubTask) {
-        if (subTask.parentTaskId.isBlank()) {
-            edit { state -> state.copy(subtasks = state.subtasks.filterNot { it.id == subTask.id }) }
-            return
-        }
-        viewModelScope.launch {
-            useCase.deleteSubtask(subTask)
-            val children = useCase.subtasks(subTask.parentTaskId)
-            edit { it.copy(subtasks = children) }
-        }
+        edit { state -> state.copy(subtasks = state.subtasks.filterNot { it.id == subTask.id }) }
     }
 }

@@ -163,11 +163,20 @@ fun HabitEditScreen(
             SoftCard {
                 Text("类型", style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(Space.sm))
-                val types = listOf(TaskType.HABIT, TaskType.TODO, TaskType.GOAL, TaskType.POMODORO)
+                // 番茄不是与「待办 / 习惯 / 目标」并列的任务类型，而是待办的一种计时方式。
+                // 旧数据里的 POMODORO 在表单中按待办展示；不改类型就原样保存，避免静默迁移。
+                val types = listOf(TaskType.HABIT, TaskType.TODO, TaskType.GOAL)
+                val shownType = if (state.type == TaskType.POMODORO) TaskType.TODO else state.type
                 SegmentedTabs(
-                    options = listOf("习惯", "待办", "目标", "番茄"),
-                    selectedIndex = types.indexOf(state.type).coerceAtLeast(0),
+                    options = listOf("习惯", "待办", "目标"),
+                    selectedIndex = types.indexOf(shownType).coerceAtLeast(0),
                     onSelect = { viewModel.setType(types[it]) },
+                )
+                Spacer(Modifier.height(Space.xs))
+                Text(
+                    "待办可以任意选择倒计时、正计时或不计时；习惯按排期重复，目标在一段日期内累计。",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(

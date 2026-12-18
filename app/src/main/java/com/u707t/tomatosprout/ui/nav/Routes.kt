@@ -31,6 +31,8 @@ data class FocusRoute(
     val taskId: String? = null,
     val timerMode: String? = null,
     val minutes: Int? = null,
+    /** 从首页「结束…」进入时，恢复计时后立刻走与专注页「停止」相同的确认流程。 */
+    val requestStop: Boolean = false,
 )
 
 @Serializable

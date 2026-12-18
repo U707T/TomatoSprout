@@ -195,7 +195,8 @@ fun DistributionCard(
             }
         }
         TextButton(onClick = onViewRecords, modifier = Modifier.fillMaxWidth()) {
-            Text("查看专注记录")
+            // 点击始终进历史页并定位 selectedDate；周 / 月区间下也不能写成「查看这段时间」。
+            Text("查看当天记录")
         }
     }
 }

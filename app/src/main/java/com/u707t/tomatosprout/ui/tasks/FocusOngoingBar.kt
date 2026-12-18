@@ -92,7 +92,7 @@ internal fun FocusOngoingBar(
                 TextButton(onClick = {
                     feedback?.reject()
                     onStop()
-                }) { Text("结束", color = MaterialTheme.colorScheme.error) }
+                }) { Text("结束…", color = MaterialTheme.colorScheme.error) }
             } else {
                 Text(
                     "去结算",

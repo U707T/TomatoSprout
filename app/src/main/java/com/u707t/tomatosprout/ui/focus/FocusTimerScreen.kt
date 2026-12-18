@@ -488,6 +488,7 @@ fun FocusTimerScreen(
             prompt = it,
             onConfirm = viewModel::confirmRecord,
             onDiscard = viewModel::discardRecord,
+            onCancel = viewModel::cancelRecordPrompt,
         )
     }
 

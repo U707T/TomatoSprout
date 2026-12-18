@@ -80,8 +80,9 @@ internal fun SwipeableTaskCard(
     /** 从提醒通知定位进来的目标卡片：短暂描边高亮。 */
     highlighted: Boolean = false,
 ) {
-    // 计时任务右滑不启动专注：起计时必须是一次明确的点击
-    val checkEnabled = card.isCountBased || card.isDone
+    // 计时任务右滑不启动专注：起计时必须是一次明确的点击。
+    // 已经手动完成但今天没有打卡的计时任务允许右滑「重开」，它同样不会启动计时。
+    val checkEnabled = taskActionSupportsCheckSwipe(primaryTaskAction(card))
     val state = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             when (value) {
@@ -150,7 +151,7 @@ private fun SwipeActionBackground(card: TodoCardUi, direction: SwipeToDismissBox
             )
             Spacer(Modifier.width(Space.sm))
             Text(
-                if (card.isDone) "重新打开" else "完成 / 打卡",
+                if (isTaskCompleteToday(card)) "撤销 / 重开" else "完成 / 打卡",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
@@ -204,6 +205,7 @@ internal fun TaskCard(
         when {
             done -> "已完成"
             card.isHabit && card.streak > 0 -> "连续 ${card.streak} 天"
+            !card.scheduledToday -> "今日休息"
             card.checkedToday -> "今日已打卡"
             card.isCountBased -> "按次打卡"
             else -> "${task.focusMinutes} 分钟"
@@ -225,6 +227,7 @@ internal fun TaskCard(
             }
             if (card.isHabit && card.streak > 0) add("连续 ${card.streak} 天")
             if (card.isTimed && card.todayPomoCount > 0) add("今日 ${card.todayPomoCount} 个番茄")
+            if (!card.scheduledToday) add("今日休息")
             if (done) add("已完成")
         }.joinToString(" · ")
     }
@@ -358,29 +361,46 @@ internal fun TaskCard(
 
 @Composable
 private fun TaskAction(card: TodoCardUi, accent: Color, onAction: () -> Unit) {
-    val checked = card.isDone || card.checkedToday
-    val bg = if (checked) accent.copy(alpha = 0.12f) else accent
-    // 浅色任务色上白字会糊，按亮度切到深色前景
-    val fg = if (checked) accent else accent.readableContentColor()
-    val icon = when {
-        card.isDone -> Icons.Default.Check
-        card.isCountBased -> if (card.checkedToday) Icons.Default.Check else Icons.Default.Add
-        else -> Icons.Default.PlayArrow
+    val action = primaryTaskAction(card)
+    val enabled = action != TaskPrimaryAction.REST_DAY
+    val completed = action == TaskPrimaryAction.UNDO_CHECK_IN
+    val bg = when {
+        !enabled -> MaterialTheme.colorScheme.surfaceVariant
+        completed -> accent.copy(alpha = 0.12f)
+        else -> accent
     }
-    val description = when {
-        card.isDone -> "重新打开"
-        card.checkedToday -> "撤销打卡"
-        card.isCountBased -> "打卡"
-        else -> "开始专注"
+    // 浅色任务色上白字会糊，按亮度切到深色前景；浅底状态用任务色本身作前景。
+    val fg = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+        completed -> accent
+        else -> accent.readableContentColor()
     }
-    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+    val icon = when (action) {
+        TaskPrimaryAction.START -> Icons.Default.PlayArrow
+        TaskPrimaryAction.CHECK_IN -> if (card.habitTarget > 1) Icons.Default.Add else Icons.Default.Check
+        TaskPrimaryAction.UNDO_CHECK_IN -> Icons.Default.Check
+        TaskPrimaryAction.REOPEN -> Icons.Default.PlayArrow
+        TaskPrimaryAction.REST_DAY -> Icons.Default.Check
+    }
+    val description = when (action) {
+        TaskPrimaryAction.START -> "开始专注"
+        TaskPrimaryAction.CHECK_IN -> "打卡"
+        TaskPrimaryAction.UNDO_CHECK_IN -> "撤销今日打卡"
+        TaskPrimaryAction.REOPEN -> "重新打开任务"
+        TaskPrimaryAction.REST_DAY -> "今日休息"
+    }
+    Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterEnd) {
         Surface(
             onClick = onAction,
-            shape = CircleShape,
+            enabled = enabled,
+            shape = RoundedCornerShape(Radii.sm),
             color = bg,
-            modifier = Modifier.size(44.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Row(
+                Modifier.heightIn(min = 40.dp).padding(horizontal = Space.md),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
                 Crossfade(
                     targetState = icon,
                     animationSpec = tween(180),
@@ -390,9 +410,17 @@ private fun TaskAction(card: TodoCardUi, accent: Color, onAction: () -> Unit) {
                         current,
                         contentDescription = description,
                         tint = fg,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    action.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fg,
+                    maxLines = 1,
+                )
             }
         }
     }

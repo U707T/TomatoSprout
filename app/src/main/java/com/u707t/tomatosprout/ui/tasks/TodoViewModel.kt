@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.u707t.tomatosprout.data.focus.FocusSnapshotRepository
 import com.u707t.tomatosprout.domain.CheckInResult
 import com.u707t.tomatosprout.domain.CheckInUseCase
+import com.u707t.tomatosprout.domain.HabitSchedule
 import com.u707t.tomatosprout.domain.ReminderRepository
 import com.u707t.tomatosprout.domain.ReminderRule
 import com.u707t.tomatosprout.domain.ReminderSchedule
@@ -170,6 +171,11 @@ class TodoViewModel @Inject constructor(
             val habit = habitsByTask[task.id]
             val checkTarget = max(1, habit?.rule?.targetCountPerPeriod ?: 1)
             val checkCount = todayChecks.sumOf { max(1, it.count) }
+            val scheduledToday = if (task.type == TaskType.HABIT && habit?.rule != null) {
+                HabitSchedule.isScheduled(habit.rule, today)
+            } else {
+                true
+            }
             TodoCardUi(
                 task = task,
                 timerLabel = when (task.timerMode) {
@@ -195,6 +201,7 @@ class TodoViewModel @Inject constructor(
                 todayCheckInCount = checkCount,
                 habitTarget = checkTarget,
                 streak = habit?.currentStreak ?: 0,
+                scheduledToday = scheduledToday,
             )
         }
         val selected = cards.firstOrNull { it.task.id == selectedId }
@@ -216,7 +223,8 @@ class TodoViewModel @Inject constructor(
                     canMoveUp = selectedIndex > 0,
                     canMoveDown = selectedIndex >= 0 && selectedIndex < cards.lastIndex,
                     countBased = it.isCountBased,
-                    isDone = it.isDone,
+                    // 快捷面板的按钮文案与主操作使用同一「今天是否已完成」口径。
+                    isDone = isTaskCompleteToday(it),
                     timerMode = it.task.timerMode,
                     focusMinutes = it.task.focusMinutes,
                 )

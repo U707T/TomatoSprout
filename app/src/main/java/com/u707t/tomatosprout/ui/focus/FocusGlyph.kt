@@ -7,8 +7,13 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -28,6 +33,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.u707t.tomatosprout.ui.feedback.LocalFeedback
 import kotlin.math.cos
 import kotlin.math.sin
@@ -195,6 +201,8 @@ fun GlyphButton(
     tint: Color = Color.White,
     iconSize: Dp = 24.dp,
     touchSize: Dp = 56.dp,
+    /** 工具条按钮在图标下常驻短文字，避免「放弃 / 停止」只凭图标猜含义。 */
+    label: String? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val feedback = LocalFeedback.current
@@ -220,13 +228,38 @@ fun GlyphButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        FocusGlyphIcon(
-            glyph = glyph,
-            tint = if (enabled) tint else tint.copy(alpha = 0.28f),
-            modifier = Modifier.size(iconSize).graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            },
-        )
+        val actualTint = if (enabled) tint else tint.copy(alpha = 0.28f)
+        if (label == null) {
+            FocusGlyphIcon(
+                glyph = glyph,
+                tint = actualTint,
+                modifier = Modifier.size(iconSize).graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                },
+            )
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                FocusGlyphIcon(
+                    glyph = glyph,
+                    tint = actualTint,
+                    modifier = Modifier.size(iconSize).graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
+                    },
+                )
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    label,
+                    color = actualTint.copy(alpha = if (enabled) 0.9f else 0.6f),
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }

@@ -46,10 +46,15 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -99,7 +104,6 @@ import com.u707t.tomatosprout.R
 import com.u707t.tomatosprout.domain.ReminderSchedule
 import com.u707t.tomatosprout.domain.Task
 import com.u707t.tomatosprout.domain.TaskStatus
-import com.u707t.tomatosprout.domain.TaskType
 import com.u707t.tomatosprout.notify.FocusActionReceiver
 import com.u707t.tomatosprout.ui.components.ConfirmDialog
 import com.u707t.tomatosprout.ui.components.AppBottomSheet
@@ -141,7 +145,8 @@ fun TodoScreen(
     simpleMode: Boolean = false,
     onSimpleModeChange: (Boolean) -> Unit = {},
     focusMinutes: Int = 25,
-    onOpenFocus: () -> Unit = {},
+    /** true = 从进行中条的「结束…」进入，恢复计时后直接弹确认；false = 只查看计时页。 */
+    onOpenFocus: (requestStop: Boolean) -> Unit = {},
     /** 从提醒通知「task:xxx」进入时要定位并高亮的任务。 */
     highlightTaskId: String? = null,
     onHighlightConsumed: () -> Unit = {},
@@ -167,6 +172,8 @@ fun TodoScreen(
     var showAdd by rememberSaveable { mutableStateOf(false) }
     var filterIndex by rememberSaveable { mutableIntStateOf(0) }
     var showSort by remember { mutableStateOf(false) }
+    var showMore by remember { mutableStateOf(false) }
+    var doneExpanded by rememberSaveable { mutableStateOf(false) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var pendingUncheck by remember { mutableStateOf<Task?>(null) }
@@ -200,7 +207,7 @@ fun TodoScreen(
     val pendingDelete by viewModel.pendingDelete.collectAsStateWithLifecycle()
     val pendingDeleteId = pendingDelete?.task?.id
     val filter = TaskFilter.entries[filterIndex.coerceIn(0, TaskFilter.entries.lastIndex)]
-    val visible = remember(cards, filter, sort, hideDone, pendingDeleteId, query) {
+    val matched = remember(cards, filter, sort, hideDone, pendingDeleteId, query) {
         val keyword = query.trim()
         sortCards(filterCards(cards, filter, hideDone), sort)
             .filterNot { it.task.id == pendingDeleteId }
@@ -210,38 +217,48 @@ fun TodoScreen(
                     card.task.note?.contains(keyword, ignoreCase = true) == true
             }
     }
+    val sections = remember(matched) { splitTaskSections(matched) }
+    val activeCards = sections.active
+    val completedCards = sections.completed
 
-    val doneCount = cards.count { it.isDone || it.checkedToday }
+    val doneCount = cards.count(::isTaskCompleteToday)
     val totalFocusMinutes = cards.sumOf { it.todayFocusMinutes }
     val totalPomos = cards.sumOf { it.todayPomoCount }
     val completion = if (cards.isEmpty()) 0f else doneCount.toFloat() / cards.size
 
     // 提醒通知点击「task:xxx」进来：先切回「全部 / 显示已完成」并清空搜索，再滚动定位并短暂高亮。
     val listState = rememberLazyListState()
-    LaunchedEffect(highlightTaskId, visible, searchOpen, hideDone, focusOngoing != null) {
+    LaunchedEffect(highlightTaskId, matched, searchOpen, hideDone, doneExpanded, focusOngoing != null) {
         val target = highlightTaskId ?: return@LaunchedEffect
         if (cards.none { it.task.id == target }) return@LaunchedEffect
-        if (visible.none { it.task.id == target }) {
+        if (matched.none { it.task.id == target }) {
             filterIndex = TaskFilter.ALL.ordinal
             query = ""
             if (hideDone) viewModel.setHideDone(false)
             return@LaunchedEffect
         }
-        // 概览 + 筛选条，外加可能出现的搜索框 / 进行中专注条
+        val targetCard = matched.first { it.task.id == target }
+        if (isTaskCompleteToday(targetCard) && !doneExpanded) {
+            doneExpanded = true
+            return@LaunchedEffect
+        }
+        // 概览 + 筛选条，外加可能出现的搜索框 / 进行中专注条 / 已完成分组标题
         val headerCount = 2 + (if (searchOpen) 1 else 0) + (if (focusOngoing != null) 1 else 0)
-        val index = visible.indexOfFirst { it.task.id == target }
-        runCatching { listState.animateScrollToItem(headerCount + index) }
+        val activeIndex = activeCards.indexOfFirst { it.task.id == target }
+        val completedIndex = completedCards.indexOfFirst { it.task.id == target }
+        val listIndex = if (activeIndex >= 0) {
+            headerCount + activeIndex
+        } else if (completedIndex >= 0) {
+            headerCount + activeCards.size + 1 + completedIndex
+        } else {
+            return@LaunchedEffect
+        }
+        runCatching { listState.animateScrollToItem(listIndex) }
         delay(HIGHLIGHT_MS)
         onHighlightConsumed()
     }
 
-    fun counts(f: TaskFilter): Int = when (f) {
-        TaskFilter.ALL -> cards.size
-        TaskFilter.HABIT -> cards.count { it.task.type == TaskType.HABIT }
-        TaskFilter.TODO -> cards.count { it.task.type == TaskType.TODO }
-        TaskFilter.GOAL -> cards.count { it.task.type == TaskType.GOAL }
-        TaskFilter.POMODORO -> cards.count { it.task.type == TaskType.POMODORO }
-    }
+    fun counts(f: TaskFilter): Int = cards.count { matchesTaskFilter(it, f) }
 
     fun openAdd() {
         quickAddViewModel.reset()
@@ -301,16 +318,41 @@ fun TodoScreen(
         viewModel.toggleCheckIn(card.task)
     }
 
-    fun handleAction(card: TodoCardUi) {
+    /**
+     * 卡片主按钮与右滑共用这一条路径。
+     *
+     * 注意不能先判断 [TodoCardUi.isDone]：按次 TODO 打卡后同时有 status=DONE 和
+     * checkedToday=true，旧实现先清 status，用户要再点一次才撤销打卡，看起来像「没反应」。
+     */
+    fun handlePrimaryAction(card: TodoCardUi) {
+        when (primaryTaskAction(card)) {
+            TaskPrimaryAction.START -> {
+                feedback?.confirm()
+                onStartTask(card.task)
+            }
+            TaskPrimaryAction.CHECK_IN,
+            TaskPrimaryAction.UNDO_CHECK_IN -> handleCheck(card)
+            TaskPrimaryAction.REOPEN -> {
+                feedback?.tap()
+                viewModel.markDone(card.task, false)
+            }
+            // 排期外的习惯只展示状态，不提供会失败的点按。
+            TaskPrimaryAction.REST_DAY -> Unit
+        }
+    }
+
+    /** 长按面板里的「标记完成 / 重新打开」：按次任务要走真实打卡，不能只改 status。 */
+    fun toggleCompletionFromMenu(card: TodoCardUi) {
         when {
+            card.isCountBased && card.checkedToday -> handleCheck(card)
             card.isDone -> {
                 feedback?.tap()
                 viewModel.markDone(card.task, false)
             }
-            card.isCountBased -> handleCheck(card)
+            card.isCountBased && card.scheduledToday -> handleCheck(card)
             else -> {
                 feedback?.confirm()
-                onStartTask(card.task)
+                viewModel.markDone(card.task, true)
             }
         }
     }
@@ -328,8 +370,9 @@ fun TodoScreen(
     Scaffold(
         topBar = {
             LargeHeader(
-                title = greetingFor(LocalTime.now()),
-                eyebrow = "${today.format(DateTimeFormatter.ofPattern("M 月 d 日"))} · ${weekdayNames[today.dayOfWeek.value - 1]}",
+                // 文档约定 eyebrow 放问候/日期、title 放页面主语；首页此前把两者写反了。
+                title = "待办",
+                eyebrow = "${greetingFor(LocalTime.now())} · ${today.format(DateTimeFormatter.ofPattern("M 月 d 日"))} · ${weekdayNames[today.dayOfWeek.value - 1]}",
                 subtitle = when {
                     cards.isEmpty() -> "先记下一件想做的事"
                     doneCount == cards.size -> "今天的事情都完成了，休息一下"
@@ -347,25 +390,42 @@ fun TodoScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = {
-                        feedback?.tap()
-                        showSort = true
-                    }) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.List,
-                            contentDescription = "排序与视图",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = {
-                        feedback?.tap()
-                        onOpenHistory(null)
-                    }) {
-                        Icon(
-                            Icons.Default.DateRange,
-                            contentDescription = "历史时间轴",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Box {
+                        IconButton(onClick = {
+                            feedback?.tap()
+                            showMore = true
+                        }) {
+                            Icon(
+                                Icons.Default.MoreVert,
+                                contentDescription = "更多操作",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showMore,
+                            onDismissRequest = { showMore = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("视图与排序") },
+                                leadingIcon = {
+                                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = null)
+                                },
+                                onClick = {
+                                    showMore = false
+                                    showSort = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("历史时间轴") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.DateRange, contentDescription = null)
+                                },
+                                onClick = {
+                                    showMore = false
+                                    onOpenHistory(null)
+                                },
+                            )
+                        }
                     }
                 },
             )
@@ -505,11 +565,16 @@ fun TodoScreen(
                                 ?: "自由专注",
                             onOpen = {
                                 feedback?.tap()
-                                onOpenFocus()
+                                onOpenFocus(false)
                             },
-                            // 首页不直接改计时：暂停/结束都转发给通知同款的广播链路
+                            // 暂停/继续转发给通知同款的广播链路；它可立即逆向恢复，无需二次确认。
                             onToggle = { FocusActionReceiver.dispatch(context, FocusActionReceiver.ACTION_TOGGLE) },
-                            onStop = { FocusActionReceiver.dispatch(context, FocusActionReceiver.ACTION_STOP) },
+                            // 点「结束…」只进专注页，由那里弹记录 / 停止确认；
+                            // 首页不能绕过确认把正计时记成中断、或让严格模式直接作废。
+                            onStop = {
+                                feedback?.tap()
+                                onOpenFocus(true)
+                            },
                         )
                     }
                 }
@@ -530,16 +595,21 @@ fun TodoScreen(
                         }
                     }
                 }
-                if (visible.isEmpty()) {
+                if (activeCards.isEmpty() && completedCards.isEmpty()) {
                     item(key = "empty-filter") {
                         Column(
                             Modifier.fillMaxWidth().padding(top = Space.xxl),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
+                            val hasHiddenCompleted = hideDone && filterCards(
+                                cards.filter(::isTaskCompleteToday),
+                                filter,
+                                hideDone = false,
+                            ).any { it.task.id != pendingDeleteId }
                             Text(
                                 when {
                                     query.isNotBlank() -> "没有找到匹配的任务"
-                                    hideDone && cards.any { it.isDone } -> "已完成的任务先收起来了"
+                                    hasHiddenCompleted -> "已完成的任务先收起来了"
                                     else -> "这个分类下还没有任务"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
@@ -562,6 +632,24 @@ fun TodoScreen(
                                         modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.sm),
                                     )
                                 }
+                            } else if (hasHiddenCompleted) {
+                                Spacer(Modifier.height(Space.md))
+                                Surface(
+                                    onClick = {
+                                        feedback?.tap()
+                                        viewModel.setHideDone(false)
+                                        doneExpanded = true
+                                    },
+                                    shape = RoundedCornerShape(Radii.sm),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                ) {
+                                    Text(
+                                        "显示已完成",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.sm),
+                                    )
+                                }
                             } else if (filter != TaskFilter.ALL) {
                                 Spacer(Modifier.height(Space.md))
                                 Surface(
@@ -579,28 +667,11 @@ fun TodoScreen(
                                         modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.sm),
                                     )
                                 }
-                            } else if (hideDone) {
-                                Spacer(Modifier.height(Space.md))
-                                Surface(
-                                    onClick = {
-                                        feedback?.tap()
-                                        viewModel.setHideDone(false)
-                                    },
-                                    shape = RoundedCornerShape(Radii.sm),
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                ) {
-                                    Text(
-                                        "显示已完成",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.sm),
-                                    )
-                                }
                             }
                         }
                     }
                 } else {
-                    items(visible, key = { it.task.id }) { card ->
+                    items(activeCards, key = { it.task.id }) { card ->
                         SwipeableTaskCard(
                             card = card,
                             simple = simpleMode,
@@ -609,14 +680,39 @@ fun TodoScreen(
                             modifier = Modifier.animateItem(),
                             onOpen = { onEditTask(card.task.id) },
                             onLongPress = { viewModel.showQuickActions(card.task.id) },
-                            onAction = { handleAction(card) },
-                            onSwipeCheck = {
-                                // 右滑只做「打卡 / 完成 / 重新打开」，绝不在滑动里启动计时
-                                feedback?.confirm()
-                                if (card.isDone) viewModel.markDone(card.task, false) else handleCheck(card)
-                            },
+                            onAction = { handlePrimaryAction(card) },
+                            // 右滑只做「打卡 / 撤销 / 重开」，绝不在滑动里启动计时
+                            onSwipeCheck = { handlePrimaryAction(card) },
                             onSwipeDelete = { deleteWithUndo(card.task) },
                         )
+                    }
+                    if (completedCards.isNotEmpty()) {
+                        item(key = "completed-header") {
+                            CompletedGroupHeader(
+                                count = completedCards.size,
+                                expanded = doneExpanded,
+                                onToggle = {
+                                    feedback?.tap()
+                                    doneExpanded = !doneExpanded
+                                },
+                            )
+                        }
+                        if (doneExpanded) {
+                            items(completedCards, key = { it.task.id }) { card ->
+                                SwipeableTaskCard(
+                                    card = card,
+                                    simple = simpleMode,
+                                    today = today,
+                                    highlighted = card.task.id == highlightTaskId,
+                                    modifier = Modifier.animateItem(),
+                                    onOpen = { onEditTask(card.task.id) },
+                                    onLongPress = { viewModel.showQuickActions(card.task.id) },
+                                    onAction = { handlePrimaryAction(card) },
+                                    onSwipeCheck = { handlePrimaryAction(card) },
+                                    onSwipeDelete = { deleteWithUndo(card.task) },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -853,10 +949,9 @@ fun TodoScreen(
                 onEditTask(quick.taskId)
             },
             onToggleDone = {
-                feedback?.tap()
-                ui.cards.firstOrNull { it.task.id == quick.taskId }?.task?.let { task ->
-                    viewModel.markDone(task, !quick.isDone)
-                }
+                val card = ui.cards.firstOrNull { it.task.id == quick.taskId }
+                viewModel.dismissQuickActions()
+                if (card != null) toggleCompletionFromMenu(card)
             },
             onReminder = {
                 viewModel.dismissQuickActions()
@@ -912,6 +1007,45 @@ fun TodoScreen(
     }
 }
 
+/** 「已完成」分区标题：点击整行折叠 / 展开，已完成任务不再和进行中任务混排。 */
+@Composable
+private fun CompletedGroupHeader(
+    count: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(Radii.sm),
+        color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Space.sm, vertical = Space.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(Space.xs))
+            Text(
+                "已完成 $count",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (expanded) "收起" else "展开",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
 @Composable
 private fun OverviewCard(
     pomos: Int,
@@ -924,7 +1058,6 @@ private fun OverviewCard(
     onStartFocus: () -> Unit,
 ) {
     Surface(
-        onClick = onOpenStats,
         shape = RoundedCornerShape(Radii.md),
         color = MaterialTheme.colorScheme.surface,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -932,7 +1065,30 @@ private fun OverviewCard(
     ) {
         Column {
             Row(
-                Modifier.padding(horizontal = Space.lg, vertical = Space.lg),
+                Modifier.fillMaxWidth().padding(start = Space.lg, end = Space.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "今日概览",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                // 概览卡不再整卡可点：进统计只有这个写明用途的入口。
+                TextButton(
+                    onClick = onOpenStats,
+                    contentPadding = PaddingValues(horizontal = Space.sm, vertical = 0.dp),
+                ) {
+                    Text("查看统计", style = MaterialTheme.typography.labelLarge)
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Row(
+                Modifier.padding(horizontal = Space.lg).padding(bottom = Space.lg),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Metric(pomos.toString(), "今日番茄", Modifier.weight(1f))

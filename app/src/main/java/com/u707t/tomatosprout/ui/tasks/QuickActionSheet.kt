@@ -91,7 +91,11 @@ fun QuickActionSheet(
                 color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
                 Text(
-                    if (state.isDone) "重新打开" else "标记完成",
+                    when {
+                        state.isDone && state.countBased -> "撤销今日打卡"
+                        state.isDone -> "重新打开"
+                        else -> "标记完成"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = Space.md, vertical = Space.sm),

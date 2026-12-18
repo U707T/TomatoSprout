@@ -28,9 +28,11 @@ fun RecordPromptDialog(
     prompt: RecordPrompt,
     onConfirm: () -> Unit,
     onDiscard: () -> Unit,
+    onCancel: () -> Unit,
 ) {
     AlertDialog(
-        onDismissRequest = onDiscard,
+        // 返回 / 点外部只取消弹窗并回到计时，绝不悄悄走「不记录」。
+        onDismissRequest = onCancel,
         shape = RoundedCornerShape(24.dp),
         containerColor = DialogSurface,
         titleContentColor = DialogInk,
@@ -43,7 +45,12 @@ fun RecordPromptDialog(
             )
         },
         confirmButton = { TextButton(onClick = onConfirm) { Text("记录") } },
-        dismissButton = { TextButton(onClick = onDiscard) { Text("不记录") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onCancel) { Text("继续计时") }
+                TextButton(onClick = onDiscard) { Text("不记录") }
+            }
+        },
     )
 }
 
@@ -216,14 +223,20 @@ fun SessionSummaryDialog(
             }
         },
         dismissButton = {
-            if (!summary.discarded && !summary.isBreak) {
+            if (summary.discarded) {
+                Unit
+            } else if (summary.isBreak) {
+                TextButton(onClick = onDismiss) { Text("稍后") }
+            } else {
                 Row {
                     if (summary.longBreakDue) {
                         TextButton(onClick = { onStartBreak(false) }) {
                             Text("短休息 $breakMinutes 分钟")
                         }
                     }
-                    TextButton(onClick = onDismiss) { Text("再来一个") }
+                    // 「再专注一次」必须真的开始新一轮；只关弹窗的按钮叫「稍后」。
+                    TextButton(onClick = onStartAgain) { Text("再专注一次") }
+                    TextButton(onClick = onDismiss) { Text("稍后") }
                 }
             }
         },

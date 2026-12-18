@@ -66,19 +66,18 @@ import com.u707t.tomatosprout.ui.theme.Space
 import kotlinx.coroutines.delay
 
 private val typeOptions = listOf(
-    QuickTaskType.POMODORO,
-    QuickTaskType.HABIT,
     QuickTaskType.TODO,
+    QuickTaskType.HABIT,
     QuickTaskType.GOAL,
 )
-private val typeLabels = listOf("番茄", "习惯", "待办", "目标")
+private val typeLabels = listOf("待办", "习惯", "目标")
 
 private val timerOptions = listOf(
     QuickTimerMode.COUNTDOWN,
     QuickTimerMode.COUNTUP,
     QuickTimerMode.NONE,
 )
-private val timerLabels = listOf("倒计时", "正计时", "按次")
+private val timerLabels = listOf("倒计时", "正计时", "不计时")
 
 /**
  * 新建任务：居中浮层窗口。
@@ -160,9 +159,16 @@ fun QuickAddWindow(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("新建任务", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                "写清楚要做什么，回车即可创建",
+                                when (state.type) {
+                                    QuickTaskType.TODO -> "新建待办"
+                                    QuickTaskType.HABIT -> "新建习惯"
+                                    QuickTaskType.GOAL -> "新建目标"
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Text(
+                                "只填名称也能创建，其他设置以后都能再改",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -195,7 +201,7 @@ fun QuickAddWindow(
                             onValueChange = onTitle,
                             placeholder = {
                                 Text(
-                                    "想做什么？",
+                                    "要做什么？",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                                 )
@@ -228,9 +234,19 @@ fun QuickAddWindow(
                             selectedIndex = typeOptions.indexOf(state.type).coerceAtLeast(0),
                             onSelect = { onType(typeOptions[it]) },
                         )
+                        Spacer(Modifier.height(Space.xs))
+                        Text(
+                            when (state.type) {
+                                QuickTaskType.TODO -> "待办：一次性的任务，默认用 25 分钟番茄钟；也可改成不计时直接打卡。"
+                                QuickTaskType.HABIT -> "习惯：按每天或每周排期重复，达到每周期目标算今天完成。"
+                                QuickTaskType.GOAL -> "目标：在一段日期内累计次数，适合读书、复习这类长期事项。"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
 
                         Spacer(Modifier.height(Space.lg))
-                        SectionCaption("计时方式")
+                        SectionCaption("计时方式（可改）")
                         Spacer(Modifier.height(Space.sm))
                         SegmentedTabs(
                             options = timerLabels,
@@ -280,7 +296,7 @@ fun QuickAddWindow(
                         } else {
                             Spacer(Modifier.height(Space.md))
                             Text(
-                                "按次任务在首页点一下就能打卡，适合喝水、吃药这类小事。",
+                                "不计时：首页点「打卡」记一次；多目标习惯会逐次累加。",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

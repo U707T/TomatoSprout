@@ -31,8 +31,8 @@ class QuickAddViewModel @Inject constructor(
     fun setTitle(value: String) = _state.update { it.copy(title = value.take(60), error = null) }
     fun setType(value: QuickTaskType) = _state.update {
         val defaultTimer = when (value) {
-            QuickTaskType.POMODORO -> QuickTimerMode.COUNTDOWN
-            QuickTaskType.HABIT, QuickTaskType.GOAL, QuickTaskType.TODO -> QuickTimerMode.NONE
+            QuickTaskType.TODO -> QuickTimerMode.COUNTDOWN
+            QuickTaskType.HABIT, QuickTaskType.GOAL -> QuickTimerMode.NONE
         }
         it.copy(type = value, timer = defaultTimer)
     }
@@ -59,16 +59,14 @@ class QuickAddViewModel @Inject constructor(
                 title = s.title.trim(),
                 note = null,
                 color = when (s.type) {
-                    QuickTaskType.POMODORO -> 0xFFFF6B6B
                     QuickTaskType.GOAL -> 0xFF8FAE83
                     QuickTaskType.HABIT -> 0xFF8C9ED6
-                    QuickTaskType.TODO -> 0xFF7FB5B5
+                    QuickTaskType.TODO -> 0xFFFF6B6B
                 },
                 icon = when (s.type) {
-                    QuickTaskType.POMODORO -> "🍅"
                     QuickTaskType.GOAL -> "🎯"
                     QuickTaskType.HABIT -> "🌱"
-                    QuickTaskType.TODO -> "📝"
+                    QuickTaskType.TODO -> "🍅"
                 },
                 priority = 1,
                 createdAt = now,
