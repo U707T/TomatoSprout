@@ -116,4 +116,46 @@ class TimerTest {
         val state = TimerEngine.start(TimerMode.COUNTDOWN, 999_999, t0, 0L)
         assertEquals(10_800, state.plannedSeconds)
     }
+
+    // 重启恢复：只有倒计时跑满才算「按完成结算」。
+    // 正计时 plannedSeconds 只是开始时的参考值，跑过它不能自动写一条完成番茄 + 打卡。
+
+    @Test
+    fun `boot recovery treats a countdown past its plan as finished`() {
+        val day = 24 * 3600_000L
+        val state = TimerEngine.start(TimerMode.COUNTDOWN, 25 * 60, t0, 1_700_000_000_000L)
+        val recovered = TimerRecovery.afterReboot(
+            state = state,
+            savedAtEpoch = 1_700_000_000_000L + 10 * 60_000L,
+            nowEpoch = 1_700_000_000_000L + 10 * 60_000L + day,
+            nowMono = t0,
+        ).state
+        assertTrue(TimerRecovery.plannedReached(recovered))
+    }
+
+    @Test
+    fun `boot recovery never treats a countup as finished even past the plan`() {
+        val state = TimerEngine.start(TimerMode.COUNTUP, 25 * 60, t0, 1_700_000_000_000L)
+        val recovered = TimerRecovery.afterReboot(
+            state = state,
+            savedAtEpoch = 1_700_000_000_000L,
+            nowEpoch = 1_700_000_000_000L + 3 * 3600_000L,
+            nowMono = t0,
+        ).state
+        // 累计已远超 25 分钟，但正计时没有终点：必须等用户回来自己确认
+        assertTrue(recovered.accumulatedMillis >= recovered.plannedSeconds * 1000L)
+        assertTrue(!TimerRecovery.plannedReached(recovered))
+    }
+
+    @Test
+    fun `boot recovery ignores paused and unfinished timers`() {
+        val paused = TimerEngine.togglePause(
+            TimerEngine.start(TimerMode.COUNTDOWN, 60, t0, 0L),
+            t0 + 90_000,
+        )
+        assertTrue(!TimerRecovery.plannedReached((paused as PauseResult.Ok).state))
+
+        val early = TimerEngine.start(TimerMode.COUNTDOWN, 25 * 60, t0, 0L)
+        assertTrue(!TimerRecovery.plannedReached(early))
+    }
 }

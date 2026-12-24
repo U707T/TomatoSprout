@@ -236,6 +236,21 @@ object TimerRecovery {
             else -> Recovered(state.copy(runningSince = null), state.elapsedMillis(nowMono))
         }
     }
+
+    /**
+     * 重启恢复时，这份快照是否「已经跑满计划」，需要直接按完成结算。
+     *
+     * 只有倒计时有终点：正计时是开放时长，plannedSeconds 只是开始时的参考值，
+     * 跑过它并不代表这次专注已经完成——正计时结束必须由用户确认「记录」。
+     * 漏掉 mode 判断会把跑了一半多的正计时在重启后补成一条完成番茄 + 自动打卡。
+     *
+     * 只看累计流逝（暂停时长不算），不看「开始 + 计划时长」：中途暂停过、
+     * 还剩几分钟的专注不能被误判成完成。
+     */
+    fun plannedReached(state: TimerState): Boolean =
+        state.mode == TimerMode.COUNTDOWN &&
+            state.phase == TimerPhase.RUNNING &&
+            state.accumulatedMillis >= state.plannedSeconds * 1000L
 }
 
 /**

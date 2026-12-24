@@ -30,8 +30,8 @@ android {
         applicationId = "com.u707t.tomatosprout"
         minSdk = 26
         targetSdk = 36
-        versionCode = 31
-        versionName = "1.17.0"
+        versionCode = 32
+        versionName = "1.17.1"
         vectorDrawables { useSupportLibrary = true }
     }
 

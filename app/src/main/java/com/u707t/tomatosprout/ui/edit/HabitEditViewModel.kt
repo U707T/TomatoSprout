@@ -141,7 +141,10 @@ class HabitEditViewModel @Inject constructor(
                 targetCount = habit?.targetCountPerPeriod ?: 1,
                 weekdaysMask = habit?.weekdaysMask ?: 0b0011111,
                 intervalDays = habit?.intervalDays ?: 1,
-                startDate = habit?.startDate ?: LocalDate.now(),
+                // 开始日期是统计区间的左端点：习惯看 habitRule，目标看 goalRule。
+                // 只读 habitRule 会让已有目标在「编辑 → 保存」时被重置成今天，
+                // 历史进度（GoalProgress 只统计 startDate..endDate）随之消失。
+                startDate = habit?.startDate ?: goal?.startDate ?: LocalDate.now(),
                 reminderEnabled = reminder?.enabled ?: false,
                 reminderTime = reminder?.timeOfDay ?: "20:00",
                 goalTarget = goal?.targetTotalCount?.toString().orEmpty(),

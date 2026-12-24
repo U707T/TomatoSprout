@@ -16,6 +16,7 @@ import com.u707t.tomatosprout.domain.Task
 import com.u707t.tomatosprout.domain.TaskRepository
 import com.u707t.tomatosprout.domain.TimerMode
 import com.u707t.tomatosprout.domain.TimerPhase
+import com.u707t.tomatosprout.domain.TimerRecovery
 import com.u707t.tomatosprout.domain.TimerState
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -99,12 +100,12 @@ class BootReceiver : BroadcastReceiver() {
         // 「这次专注是否真的跑满」只看**已流逝**（暂停时长不算），不能看
         // plannedEndEpoch（= 开始 + 计划时长，忽略中途暂停）。否则中途暂停过、
         // 还剩几分钟的专注会在重启后被误判成完成，凭空写一条完成记录并自动打卡。
-        val plannedMillis = state.plannedSeconds * 1000L
-        val reachedPlanned =
-            state.phase == TimerPhase.RUNNING && state.accumulatedMillis >= plannedMillis
+        // 另外只有倒计时有终点：正计时跑过计划时长也不算完成，见 TimerRecovery.plannedReached。
+        val reachedPlanned = TimerRecovery.plannedReached(state)
         if (stored.rebooted && reachedPlanned) {
             // 实际跑满的时刻可能早于现在（让过一段没人处理的空窗）：
             // 用「超出计划多少」倒推真实结束时刻，暂停过的专注也不会算成「刚结束」。
+            val plannedMillis = state.plannedSeconds * 1000L
             val overshoot = (state.accumulatedMillis - plannedMillis).coerceAtLeast(0L)
             val endedAt = (clock.nowMillis() - overshoot)
                 .coerceAtLeast(state.startedAtEpoch)
